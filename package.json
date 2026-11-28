@@ -4,11 +4,12 @@
   "version": "1.0.0",
   "description": "Open Filter userscript regression tests",
   "scripts": {
-    "test": "node tests/check-userscript.mjs && node tests/check-gas.mjs && node tests/run.cjs && node tests/safety.cjs && node tests/x-video-swipe-blocker.cjs",
+    "test": "node tests/check-userscript.mjs && node tests/check-gas.mjs && node tests/run.cjs && node tests/safety.cjs && node tests/x-video-swipe-blocker.cjs && node tests/check-nicovideo.mjs",
     "test:check": "node tests/check-userscript.mjs && node tests/check-gas.mjs",
     "test:feature": "node tests/run.cjs",
     "test:safety": "node tests/safety.cjs",
-    "test:x-swipe": "node tests/x-video-swipe-blocker.cjs"
+    "test:x-swipe": "node tests/x-video-swipe-blocker.cjs",
+    "test:nicovideo": "node tests/check-nicovideo.mjs"
   },
   "devDependencies": {
     "playwright": "1.61.1"
