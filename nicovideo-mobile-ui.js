@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.2
+// @version      1.3.3
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -47,11 +47,13 @@
    *    実画面幅へ戻す(CONFIG.compensateDesktopViewport)。
    *    zoom は Chromium と Firefox 126+ で利用できる。
    *  - すべての上書きは @media (max-width: 1239px) 内に限定し、
-   *    広い画面では自動的に無効化される。このしきい値は「PC版
-   *    キャンバス(約1240px)より狭い」の意味で、1024〜1112px の
-   *    横長タブレットも対象に含まれる(同幅ではPC版レイアウトが
-   *    収まらず横スクロールになるため)。変更は CONFIG.pcCanvasWidth
-   *    ではなく CSS 側の @media と JS ゲートの両方を揃えること。
+   *    広い画面では自動的に無効化される。JS の適用ゲートも
+   *    matchMedia('(max-width: 1239px)') で同じしきい値を使う。
+   *    このしきい値は「PC版キャンバス(約1240px)より狭い」の意味で、
+   *    1024〜1112px の横長タブレットも対象に含まれる(同幅ではPC版
+   *    レイアウトが収まらず横スクロールになるため)。CONFIG.pcCanvasWidth
+   *    は PC版キャンバス幅として残し、zoom 判定側(< 1240)では
+   *    従来どおり使用する。
    */
 
   const CONFIG = {
@@ -76,7 +78,9 @@
   };
 
   // --- 適用条件 ---------------------------------------------------------
-  // タッチ端末またはモバイルUAであり、かつ画面幅がPC版キャンバスより狭いこと。
+  // タッチ端末またはモバイルUAであり、かつ画面幅が CSS と同じ
+  // 1239px ゲートに一致すること。CONFIG.pcCanvasWidth(1240) は
+  // PC版キャンバス幅として zoom 判定側に残し、ここでのゲートには使わない。
   // 「デスクトップサイト表示」ではUAがPCになるため、UAだけでなく
   // タッチ判定(pointer: coarse / maxTouchPoints)も併用する。
   const hasTouch =
@@ -85,11 +89,12 @@
       window.matchMedia('(pointer: coarse)').matches);
   const isMobileUA =
     /Android|iPhone|iPad|iPod|Windows Phone|Mobile/i.test(navigator.userAgent);
+  // CSS 側の @media (max-width: 1239px) と同じしきい値を JS ゲートにも使う。
+  // matchMedia が無い環境だけ innerWidth でフォールバックする。
   const narrowScreen =
-    Math.min(
-      window.innerWidth || Number.MAX_SAFE_INTEGER,
-      (window.screen && window.screen.width) || Number.MAX_SAFE_INTEGER
-    ) < CONFIG.pcCanvasWidth;
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 1239px)').matches
+      : (window.innerWidth || Number.MAX_SAFE_INTEGER) < 1239;
 
   if (!narrowScreen || !(hasTouch || isMobileUA)) {
     log('skip: narrow=' + narrowScreen, 'touch=' + hasTouch, 'ua=' + isMobileUA);
@@ -102,15 +107,28 @@
   // されてしまう。読み込み直後に width=device-width を補い、ページ自身の
   // viewport 指定がある場合は読み込み後にそちらへ委ねる。
   function ensureViewportMeta() {
-    const ours = document.createElement('meta');
-    ours.name = 'viewport';
-    ours.content = 'width=device-width, initial-scale=1';
+    const INJECTED_ATTR = 'data-nui-viewport-injected';
+    // 再実行時は自スクリプトが付けた補完 meta を再利用し、1個に正規化する。
+    const injected = document.querySelectorAll(
+      'meta[name="viewport"]["' + INJECTED_ATTR + '"]'
+    );
+    let ours = injected.length ? injected[0] : null;
+    for (let i = 1; i < injected.length; i++) {
+      injected[i].remove();
+    }
+    if (!ours) {
+      ours = document.createElement('meta');
+      ours.name = 'viewport';
+      ours.content = 'width=device-width, initial-scale=1';
+    }
+    // マーカーは補完分を見分けるためのもの。他スクリプトの meta は触らない。
+    ours.setAttribute(INJECTED_ATTR, '1');
 
-    // 補完分以外の(ページ自身の) viewport メタを探す。
+    // 補完分(マーカー付き)以外の(ページ自身の) viewport メタを探す。
     const findSiteMeta = () =>
       Array.prototype.find.call(
         document.querySelectorAll('meta[name="viewport"]'),
-        (m) => m !== ours
+        (m) => m !== ours && !m.hasAttribute(INJECTED_ATTR)
       );
 
     // head が生成される前は documentElement 直下に置き、head が
@@ -131,7 +149,7 @@
 
     // DCL 後にページ自身の viewport メタが追加されるケースへの保険。
     // addedNodes を軽くふるい分けてから照合し、見つかれば補完分を
-    // 外す。監視は10秒で打ち切る。
+    // 外す。監視は10秒で打ち切り、その時点でも最終照合を行う。
     let timer = 0;
     const observer = new MutationObserver((records) => {
       const maybeMeta = records.some((record) =>
@@ -161,7 +179,13 @@
         return;
       }
       observer.observe(document, { childList: true, subtree: true });
-      timer = setTimeout(() => observer.disconnect(), 10000);
+      timer = setTimeout(() => {
+        observer.disconnect();
+        // 最終照合: サイト側 meta が追加されていれば補完分を除去する。
+        if (findSiteMeta()) {
+          ours.remove();
+        }
+      }, 10000);
     };
 
     if (document.readyState === 'loading') {
@@ -203,34 +227,100 @@
     return sw > 0 && sh > 0 && Math.min(sw, sh) <= 600;
   };
 
+  // CSS zoom が使えるエンジンだけ補正する(未対応なら class/変数を付けない)。
+  const supportsZoom =
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('zoom', '1.5');
+
+  // 適用/解除の境目での揺れを吸収するヒステリシス。
+  const ZOOM_HYSTERESIS = 0.002;
+  // zoom 書き換え直後にブラウザが発火する resize を無視する時間(ms)。
+  const SELF_RESIZE_SUPPRESS_MS = 200;
+
   let appliedZoom = 0;
+  let baseLayoutWidth = 0;
+  // ユーザーのピンチズーム判定用の基準 scale と、ズーム中フラグ。
+  let baselineVisualScale = 0;
+  let userZooming = false;
+  let suppressResizeUntil = 0;
   let compensationTimer = 0;
+  let compensationFrame = 0;
+
+  const removeDesktopViewportCompensation = () => {
+    if (!appliedZoom) {
+      return;
+    }
+    const root = document.documentElement;
+    if (root) {
+      root.classList.remove('nui-desktop-compensated');
+      root.style.removeProperty('--nui-desktop-zoom');
+      // class/var を外した直後の resize で即座に再適用されないよう抑制する。
+      suppressResizeUntil = Date.now() + SELF_RESIZE_SUPPRESS_MS;
+    }
+    appliedZoom = 0;
+    log('desktop-viewport compensation removed');
+  };
 
   const applyDesktopViewportCompensation = () => {
+    // zoom 書き換え直後の自己発火 resize は無視する。
+    if (Date.now() < suppressResizeUntil) {
+      return;
+    }
+
     const root = document.documentElement;
     if (!root) {
       return;
     }
 
-    const layoutWidth = window.innerWidth || 0;
+    const visualScale = window.visualViewport && window.visualViewport.scale;
+    const hasVisualScale = typeof visualScale === 'number';
+    // 初回適用時(未適用で scale が数値)にユーザーズーム判定の基準を記録する。
+    // いったんズーム中と判定した後は、ズームが戻るまで基準を上書きしない。
+    if (appliedZoom === 0 && hasVisualScale && !userZooming) {
+      baselineVisualScale = visualScale;
+    }
+    // visualViewport.scale が基準から 0.1 以上逸脱していたら
+    // ユーザーのピンチズームとみなし、補正を解除して以降の適用を抑止する。
+    // scale が基準へ戻ったら抑止を解除する。
+    // (自己発火 suppression 中は上で return しているため判定しない)
+    if (hasVisualScale) {
+      if (Math.abs(visualScale - baselineVisualScale) >= 0.1) {
+        userZooming = true;
+        removeDesktopViewportCompensation();
+        return;
+      }
+      userZooming = false;
+    }
+
+    // zoom 適用後は innerWidth が zoom の影響で変わるため、初回適用前の
+    // innerWidth を安定幅として保持し、未適用時だけ更新する。
+    if (appliedZoom === 0) {
+      baseLayoutWidth = window.innerWidth || 0;
+    }
+    const layoutWidth = baseLayoutWidth;
     const physicalWidth = getPhysicalWidth();
+
+    // 解除側にもヒステリシスを入れる。適用中は境目(1.15倍)より
+    // 0.002 低くなるまで解除しないことで、境目付近の揺れによる
+    // 適用/解除の繰り返しを防ぐ。
+    const widthRatio = physicalWidth > 0 ? layoutWidth / physicalWidth : 0;
+    const ratioThreshold =
+      appliedZoom > 0 ? 1.15 - ZOOM_HYSTERESIS : 1.15;
     const shouldCompensate =
+      supportsZoom &&
       CONFIG.compensateDesktopViewport &&
+      !userZooming &&
       hasTouch &&
       isPhoneSizedScreen() &&
       (window.devicePixelRatio || 1) >= 2 &&
       physicalWidth > 0 &&
       layoutWidth >= 700 &&
       layoutWidth < CONFIG.pcCanvasWidth &&
-      layoutWidth > physicalWidth * 1.15;
+      widthRatio > ratioThreshold;
 
     if (!shouldCompensate) {
-      if (appliedZoom) {
-        root.classList.remove('nui-desktop-compensated');
-        root.style.removeProperty('--nui-desktop-zoom');
-        appliedZoom = 0;
-        log('desktop-viewport compensation removed');
-      }
+      removeDesktopViewportCompensation();
       return;
     }
 
@@ -240,13 +330,15 @@
     );
     if (
       root.classList.contains('nui-desktop-compensated') &&
-      Math.abs(zoom - appliedZoom) < 0.002
+      Math.abs(zoom - appliedZoom) < ZOOM_HYSTERESIS
     ) {
       return;
     }
     appliedZoom = zoom;
     root.style.setProperty('--nui-desktop-zoom', zoom.toFixed(3));
     root.classList.add('nui-desktop-compensated');
+    // ここで innerWidth が変わり resize が飛ぶため短時間だけ無視する。
+    suppressResizeUntil = Date.now() + SELF_RESIZE_SUPPRESS_MS;
     log(
       'desktop-viewport compensation',
       'layout=' + layoutWidth,
@@ -256,9 +348,23 @@
   };
 
   const scheduleCompensation = () => {
-    applyDesktopViewportCompensation();
+    // 即時適用は行わず requestAnimationFrame で1フレーム1回に集約する。
+    if (typeof window.requestAnimationFrame === 'function') {
+      if (!compensationFrame) {
+        compensationFrame = window.requestAnimationFrame(() => {
+          compensationFrame = 0;
+          applyDesktopViewportCompensation();
+        });
+      }
+    } else {
+      applyDesktopViewportCompensation();
+    }
+    // 既存の 250ms trailing timer は維持する。
     clearTimeout(compensationTimer);
-    compensationTimer = setTimeout(applyDesktopViewportCompensation, 250);
+    compensationTimer = setTimeout(() => {
+      compensationTimer = 0;
+      applyDesktopViewportCompensation();
+    }, 250);
   };
 
   if (document.readyState === 'loading') {
@@ -267,13 +373,17 @@
       () => {
         scheduleCompensation();
         // ページ自身の viewport メタが遅れて適用されるケースの保険。
-        setTimeout(applyDesktopViewportCompensation, 1200);
+        setTimeout(() => {
+          if (!appliedZoom && !userZooming) scheduleCompensation();
+        }, 1200);
       },
       { once: true }
     );
   } else {
     scheduleCompensation();
-    setTimeout(applyDesktopViewportCompensation, 1200);
+    setTimeout(() => {
+      if (!appliedZoom && !userZooming) scheduleCompensation();
+    }, 1200);
   }
 
   window.addEventListener('resize', scheduleCompensation, { passive: true });
@@ -282,6 +392,23 @@
       passive: true
     });
   }
+  // 画面回転は自己発火抑制・rAF 集約の対象外として即座に再判定する。
+  window.addEventListener(
+    'orientationchange',
+    () => {
+      suppressResizeUntil = 0;
+      if (compensationFrame && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(compensationFrame);
+        compensationFrame = 0;
+      }
+      // 一旦解除して appliedZoom=0 を経由させ、baseLayoutWidth を
+      // 回転後の新しい innerWidth で採取し直す。
+      removeDesktopViewportCompensation();
+      suppressResizeUntil = 0;
+      applyDesktopViewportCompensation();
+    },
+    { passive: true }
+  );
 
   // --- スマホ向けスタイル ------------------------------------------------
   // 上書きは「PC版レイアウトの固定幅・2カラム組み」の解除に限定し、
@@ -437,7 +564,7 @@
   /* ナビの行だけ内容幅を維持し、ルート側で横スクロールさせる。 */
   html.nui-desktop-compensated
     [class*='nico-CommonHeaderRoot']
-    [class*='common-header-1ykkee8'] {
+    [class*='common-header-'] {
     width: max-content !important;
     min-width: 100% !important;
   }
@@ -461,6 +588,11 @@
   html.nui-desktop-compensated
     div:has(> header[class*='h_webHeader.height']) {
     padding-top: 48px !important;
+  }
+  /* fixed ヘッダー下へアンカー移動/フォーカスしたときも
+     ヘッダーに隠れないよう、スクロール側の余白も確保する。 */
+  html.nui-desktop-compensated {
+    scroll-padding-top: 48px !important;
   }
   html.nui-desktop-compensated header[class*='h_webHeader.height'] > a svg {
     width: 84px !important;
@@ -546,8 +678,11 @@
   }
 
   /* コメント入力欄: JSがinline styleで min-width: 380px を設定するため、
-     そのままだとスマホ幅で横にはみ出す。0 に解除する。 */
-  [class*='grid-area_[player]'] [style*='min-width'] {
+     そのままだとスマホ幅で横にはみ出す。textarea を含む構造に絞り、
+      プレイヤー枠等の正当な inline min-width は守る。 */
+  [class*='grid-area_[player]'] textarea[style*='min-width'],
+  [class*='grid-area_[player]'] div:has(> textarea)[style*='min-width'],
+  [class*='grid-area_[player]'] div:has(> div > textarea)[style*='min-width'] {
     min-width: 0 !important;
   }
 
@@ -560,6 +695,15 @@
     align-items: stretch !important;
     flex-wrap: nowrap !important;
     height: auto !important;
+    row-gap: 8px !important;
+  }
+  /* 2段目のボタン群(textarea を含まない兄弟)も端末幅で折り返す。
+     親の column / nowrap は維持したまま、ボタン群内部だけを折り返す。 */
+  section[class*='grid-template-areas_'] div:has(> div > div > textarea)
+    > div:not(:has(textarea)) {
+    flex-wrap: wrap !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
     row-gap: 8px !important;
   }
   section[class*='grid-template-areas_'] div:has(> div > textarea) {
@@ -675,13 +819,15 @@
     min-width: 0 !important;
     margin-left: 0 !important;
   }
+  /* overflow を hidden 系にするとタブのポップオーバーが切れるため
+      見切れを許可し、タブ行ごと折り返す。 */
   html.nui-desktop-compensated [class*='MainMenuContainer-menuList'] {
     width: 100% !important;
     max-width: 100% !important;
     min-width: 0 !important;
-    overflow-x: auto !important;
-    overflow-y: hidden !important;
-    scrollbar-width: none !important;
+    overflow: visible !important;
+    flex-wrap: wrap !important;
+    row-gap: 8px !important;
   }
   html.nui-desktop-compensated
     [class*='MainMenuContainer-menuList']::-webkit-scrollbar {
@@ -691,10 +837,11 @@
     [class*='MainMenuContainer-menuList']
     [class*='NC-Tabs'] {
     flex: 0 0 auto !important;
-    width: max-content !important;
-    max-width: none !important;
+    width: auto !important;
+    max-width: 100% !important;
     min-width: 0 !important;
-    flex-wrap: nowrap !important;
+    flex-wrap: wrap !important;
+    row-gap: 8px !important;
   }
   html.nui-desktop-compensated
     [class*='MainMenuContainer-menuList']
@@ -739,7 +886,11 @@
     [class*='simplebar-content-wrapper'] {
     position: static !important;
     height: auto !important;
-    overflow: visible !important;
+    /* 全件を visible で見せると追加読み込みが止まるため、
+       スクロールは中身に戻して追加読み込みのトリガーを保つ。 */
+    overflow-y: auto !important;
+    max-height: calc(100dvh - 64px) !important;
+    overscroll-behavior: contain !important;
   }
   /* ユーザーページの右側バナー枠は PC版で position:absolute の
      右カラムとして配置される。補正時は通常フローに戻し、
@@ -800,8 +951,8 @@
        - サイド一覧(SimpleBar): 約2px まで潰れて同じく縦積み
      ページ自体(390px)には収まっているため、この範囲だけ元の寸法を
      保つ(min-width:auto / max-width:none に戻す)。 */
-  .BaseUniLayout-main [class~='UserPage-main'],
-  .BaseUniLayout-main [class~='UserPage-main'] *,
+  .BaseUniLayout-main [class*='UserPage-main'],
+  .BaseUniLayout-main [class*='UserPage-main'] *,
   .BaseUniLayout-main [class*='MainMenuContainer'],
   .BaseUniLayout-main [class*='MainMenuContainer'] *,
   .BaseUniLayout-main [class*='TimelineSideContainer'],
@@ -820,6 +971,15 @@
   .BaseUniLayout-main [class*='Container-wakuItems'] {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)) !important;
     grid-template-areas: none !important;
+  }
+  /* 新レイアウト側(L603-606)と同じく、子の grid-area も auto に戻す。
+     消したエリア名を参照した暗黙ラインでカードが重なり、
+     下のカードがクリック不能になるのを防ぐ。 */
+  .BaseLayout-main [class*='Container-list'] > [class*='grid-area_'],
+  .BaseUniLayout-main [class*='Container-list'] > [class*='grid-area_'],
+  .BaseLayout-main [class*='Container-wakuItems'] > [class*='grid-area_'],
+  .BaseUniLayout-main [class*='Container-wakuItems'] > [class*='grid-area_'] {
+    grid-area: auto !important;
   }
 
   /* お知らせ欄: PC版は2カラム(ulを2本横並び)で、狭い画面では
@@ -912,8 +1072,11 @@
   // document-start では document.head が未生成のことがあるため、
   // 常に存在する documentElement へ追加する。documentElement すら
   // 無い注入タイミング(拡張機能等)では生成を待って追加する。
+  const STYLE_ID = 'nicovideo-mobile-ui-style';
+  const STYLE_OWNER = 'nicovideo-mobile-ui';
   const style = document.createElement('style');
-  style.id = 'nicovideo-mobile-ui-style';
+  style.id = STYLE_ID;
+  style.setAttribute('data-nui-owner', STYLE_OWNER);
   style.textContent = MOBILE_CSS;
 
   const mountStyle = () => {
@@ -921,6 +1084,23 @@
     if (!parent) {
       return false;
     }
+    // 自スクリプトが付けたマーカー付き style を探す。
+    const marked = document.querySelectorAll(
+      'style#' + STYLE_ID + '[data-nui-owner="' + STYLE_OWNER + '"]'
+    );
+    if (marked.length) {
+      // 再実行時は既存要素を再利用し、内容を更新して1個に正規化する。
+      const ours = marked[0];
+      ours.textContent = MOBILE_CSS;
+      for (let i = 1; i < marked.length; i++) {
+        marked[i].remove();
+      }
+      if (ours.parentElement !== parent) {
+        parent.appendChild(ours);
+      }
+      return true;
+    }
+    // マーカーが無い同名 id は他スクリプトのものなので触らない。
     parent.appendChild(style);
     return true;
   };
