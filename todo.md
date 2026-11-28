@@ -23,17 +23,86 @@ status: current
 - [ ] 実機（Android Firefox / Chrome のデスクトップサイト表示）
       で zoom 補正の発振・ピンチ追従を検証
 - [ ] 既存 `safety.cjs` の同期競合テスト失敗を調査・修正
-      （baseline。本次変更と無関係）
+      （baseline。本次変更と無関係。根拠 `tests/safety.cjs:1151-1153`
+      では FAILED を表示するだけで exit code を設定していない）
+- [ ] **`twitterTool.js` の開始処理を `load` 待ちから即時実行へ** —
+      根拠 `twitterTool.js:21`, `twitterTool.js:265` / R2-ER / high
+      （`document-idle` では `load` は発火済みでミュート全体が無効）
+- [ ] **`x-video-swipe-blocker.user.js` の `@match` に apex を追加** —
+      根拠 `x-video-swipe-blocker.user.js:7-8` / R1-CF, R3-DEP / high
+      （`*.x.com` は `x.com` に一致せず実機で注入されない）
+- [ ] **6 本の userscript を検証・CI 対象へ追加** —
+      根拠 `package.json:7`, `.github/workflows/userscript-tests.yml:5` /
+      R5-VU, R4-TS, R1-ST / high
+      （Force PWA / Android DevTools / globalfont / twitterTool /
+      youtube-shorts / nicovideo-shorts が無検証）
+- [ ] **GAS 保存前に JSON 妥当性を検証** — 根拠 `gas/Code.gs:57-62` /
+      R3-GA / high（不正値で以降の全取得が server-error になる）
+- [ ] **GAS の catch で例外詳細をログへ残す** —
+      根拠 `gas/Code.gs:67-69` / R3-GA, R4-OB / high
+- [ ] **Gist 公開スクリプトに完全テストと秘密スキャンをゲート追加** —
+      根拠 `scripts/publish-openfilter-gist.sh:15-18` /
+      R4-CI, R3-GA, R3-SEC / high
+- [ ] **Android DevTools に `@exclude` と opt-in を追加** —
+      根拠 `Android DevTools & Hardened Log Export.js:8,22,27-30` /
+      R1-CF, R3-SEC, R4-OB / high（機微サイトでも全ログ保存）
+- [ ] **openFilter の秘密情報保存失敗で入力を保持** —
+      根拠 `openFilter.js:1161-1174` / R2-DI / high
+- [ ] **openFilter の 2 世代バックアップを復元可能にする** —
+      根拠 `openFilter.js:466-495` / R5-VU, R2-DI / high
+      （前世代を書くだけで復元手段が無い）
+- [ ] **`x-video-swipe-blocker.user.js` のキーボード遮断を限定** —
+      根拠 `x-video-swipe-blocker.user.js:263-273` / R5-UX / high
+      （矢印/PageUp/Down を無条件に preventDefault）
+- [ ] **`twitterTool.js` の初期ミュート語と解除導線を整備** —
+      根拠 `twitterTool.js:31-53` / R5-UX, R3-DEP / high
+      （実名・政治・宗教語をサイレント非表示）
 
 ### 優先度: 中
 
 - [ ] `text-size-adjust:100%` / `overflow-x:hidden` の方針判断
 - [ ] 変更の push 要否を判断（コミット `f3993d9` は未 push）
+- [ ] **GAS 送信方式 GET/POST の UI・実装・文書を統一** —
+      根拠 `openFilter.js:552-555,1159,2195-2201` /
+      R1-AR, R1-ST, R2-DI, R2-FG, R3-DEP / medium
+- [ ] **openFilter の同期失敗履歴と通知を追加** —
+      根拠 `openFilter.js:633-641` / R4-OB / medium
+- [ ] **Android DevTools の `@name`/`@namespace` を明示名へ** —
+      根拠 `Android DevTools & Hardened Log Export.js:2-3` /
+      R1-CF, R5-UX, R1-ST / medium（現状 `@name C`）
+- [ ] **Force PWA の manifest observer 再登録と並行処理を冪等化** —
+      根拠 `Force PWA Everywhere.js:861-868` / R2-ER, R1-ST / medium
+- [ ] **トーストへ `role=status` / `aria-live` を付与** —
+      根拠 `x-video-swipe-blocker.user.js:72-88` / R5-UX / medium
+- [ ] **Shorts ブロッカー 2 本で修飾キーを尊重** —
+      根拠 `youtube-shorts-blocker.user.js:75-91` / R5-UX / medium
+- [ ] **トップ README と tests/README の記述を整備** —
+      根拠 `README.md:1`, `tests/README.md:22` /
+      R5-VU, R5-DC, R2-FG, R4-TS / medium
+- [ ] **CI のアクション SHA ピン・npm audit 有効化・Node 固定** —
+      根拠 `.github/workflows/userscript-tests.yml:39-45` /
+      R4-CI, R3-DEP / medium
+- [ ] **openFilter の層間依存とバックアップ検証を改善** —
+      根拠 `openFilter.js:439-445`, `openFilter.js:340-352` /
+      R1-AR, R2-DI / medium（大規模リファクタ）
+- [ ] **カスタム指示 4 ファイルの重複と OKF 欠落を解消** —
+      根拠 `AGENTS.md:17-43`, `週間作り置きレシピ.md:1` /
+      R5-DC / medium
 
 ### 優先度: 低
 
 - [ ] 旧レイアウト `Container-list` の子構造を再確認
       （現状 `grid-area_` 0 件で保険ルールはデッド）
+- [ ] **`x-video-swipe-blocker.user.js` のスワイプ閾値を 24px 以上へ** —
+      根拠 `x-video-swipe-blocker.user.js:177-196` / R5-UX / low
+- [ ] **globalfontchangeer の closed Shadow DOM 説明を訂正** —
+      根拠 `globalfontchangeer-2.js:104-110` / R1-ST / low
+- [ ] **nicovideo-shorts の origin 検証と search/hash 保持** —
+      根拠 `nicovideo-shorts-blocker.user.js:27-29,69-81` /
+      R3-SEC, R1-ST / low
+- [ ] **ベンチマークと i18n の基盤を整備** —
+      根拠 `tests/safety.cjs:733-740`, `openFilter.js:2099` /
+      R5-VU / low
 
 ## 完了
 
@@ -43,7 +112,22 @@ status: current
       - 検証: `node --check` / `check-nicovideo` / `test:check` /
         `git diff --check` / `markdownlint` / `betterleaks` 成功
       - 詳細: `nicovideo-mobile-ui-調査レポート.md`
+- [x] 全プロジェクト横断レビューと残タスク発掘（2026-11-28）
+      - 15 観点（review 8 / discovery 7）を並列実行し、親が
+        重複・妥当性・重大度を吸収して上記へ反映
 
 ## メモ
 
 - グローバルTODO: `~/.config/opencode/todo.md`（複数プロジェクト横断のタスク用）。
+- 却下・保留: `text-size-adjust` と `overflow-x:hidden` は仕様変更のため
+  既存方針を維持。nicovideo の `:has()` フォールバックと `dvh` の
+  `vh` フォールバックは Baseline 対応済みで不要と判定。
+- speculative として残す候補: GAS のマルチバイト chunk 上限、
+  GitHub Actions のタグ差し替え、公開 URL の可変 master、
+  openFilter の CSS 宣言による UI redressing、
+  レシピの低温調理器前提、会計標準の実装不在、
+  pageerror 未検証と固定待機のタイミング依存。
+- `safety.cjs` の FAILED が exit code に反映されない問題は高優先度の
+  既存項目に包含した（根拠 `tests/safety.cjs:1151-1153`）。
+- 権限分離: 子は読み取り専用で、書き込み・shell・子間通信を禁止。
+  DSH の preset でツール deny を担保していないため未担保。
