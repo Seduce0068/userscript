@@ -113,8 +113,8 @@ status: current
         `git diff --check` / `markdownlint` / `betterleaks` 成功
       - 詳細: `nicovideo-mobile-ui-調査レポート.md`
 - [x] 全プロジェクト横断レビューと残タスク発掘（2026-11-28）
-      - 15 観点（review 8 / discovery 7）を並列実行し、親が
-        重複・妥当性・重大度を吸収して上記へ反映
+      - 15 観点（review 単独 7 / discovery 単独 3 / 両方 5）を
+        並列実行し、親が重複・妥当性・重大度を吸収して反映
 
 ## メモ
 
