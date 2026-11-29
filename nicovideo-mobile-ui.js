@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.15
+// @version      1.3.16
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -359,7 +359,8 @@
       // ただし複数指のタッチを伴わない変化（ダブルタップズーム等）は
       // ピンチではないので解除しない。解除すると補正が外れてページ全体が
       // 縮み、「レイアウトが遠くなる」症状になるため。
-      const pinchLikely = Date.now() - lastMultiTouchAt < 800;
+      // 窓を広げすぎると直前の2本指操作で単指タップまで誤判定するため短くする。
+      const pinchLikely = Date.now() - lastMultiTouchAt < 300;
       if (!userZooming && pinchLikely && baselineVisualScale > 0 &&
           Math.abs(visualScale - baselineVisualScale) >= 0.1) {
         userZooming = true;
@@ -572,6 +573,20 @@
     passive: true,
     capture: true
   });
+  // タップ起点で補正が外れていたら即座に戻す。解除→再付与のラッチで
+  // 1秒以上「縮んだまま」が残るのを防ぐ。ピンチ中は邪魔しない。
+  const restoreOnInteraction = () => {
+    if (appliedZoom || userZooming) {
+      return;
+    }
+    lastClassRemoveAt = 0;
+    suppressResizeUntil = 0;
+    scheduleCompensation();
+  };
+  document.addEventListener('pointerdown', restoreOnInteraction, {
+    passive: true,
+    capture: true
+  });
    // 画面回転は自己発火抑制・rAF 集約の対象外として即座に再判定する。
    window.addEventListener(
      'orientationchange',
@@ -753,12 +768,26 @@
     [class*='nico-CommonHeaderRoot'] > div > div {
     min-width: 0 !important;
   }
-  /* ナビの行だけ内容幅を維持し、ルート側で横スクロールさせる。 */
+  /* ナビの行だけ内容幅を維持し、ルート側で横スクロールさせる。
+     min-width:100% を各項目へ与えると、旧ヘッダー(#CommonHeader)では
+     1項目が容器幅まで広がって1行1項目で縦積みになり、右クラスタ
+     (通知/アカウント)が overflow-y:hidden で切られる。
+     潰さないためには「内容幅 + 縮小禁止」で足りる。 */
   html.nui-desktop-compensated
     [class*='nico-CommonHeaderRoot']
     [class*='common-header-'] {
     width: max-content !important;
-    min-width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    flex: 0 0 auto !important;
+    flex-wrap: nowrap !important;
+    white-space: nowrap !important;
+  }
+  /* 行コンテナも折り返さず1段を保つ(折り返すと 36px の枠から溢れる)。 */
+  html.nui-desktop-compensated [class*='nico-CommonHeaderRoot'] > div,
+  html.nui-desktop-compensated
+    [class*='nico-CommonHeaderRoot'] > div > div {
+    flex-wrap: nowrap !important;
   }
   /* ページヘッダー: 56px → 48px。ロゴを縮小し、検索欄に残り幅を
      割り当てる。ルートの zoom とサイト側 overflow の併用で
@@ -970,17 +999,32 @@
         まで切り取られる。折り返しだけで収まるので visible にする。 */
      overflow: visible !important;
    }
-   /* 操作バー周辺のダブルタップズームを抑止する。
-      ダブルタップで visualViewport.scale が動くと補正が解除され、
-      ページ全体が縮んだように見えるため。 */
+   /* ダブルタップズームを全面抑止する。
+      touch-action は「タップ開始点」の要素で決まるため、ボタン個別に
+      指定しても余白・メニュー項目・ポップオーバー・トーストが漏れ、
+      そこでダブルタップされると visualViewport.scale が動いて補正が
+      解除され、ページ全体が縮んで「レイアウトが遠く」なる。
+      ピンチズーム(pan/pinch)は維持され、ダブルタップのみ無効になる。 */
+   html,
+   body {
+     touch-action: manipulation !important;
+   }
    section[class*='grid-template-areas_'] :is(
      div:has(> div > div > textarea),
      div:has(> div > textarea),
      div:has(> textarea)
    ),
-   section[class*='grid-template-areas_'] button,
-   header[class*='h_webHeader.height'] button,
-   header[class*='h_webHeader.height'] a {
+   section[class*='grid-template-areas_'] :is(
+     button,
+     a,
+     [role='button'],
+     summary,
+     label,
+     [tabindex]:not([tabindex='-1'])
+   ),
+   header button,
+   header a,
+   #CommonHeader [class*='common-header-'] {
      touch-action: manipulation !important;
    }
   section[class*='grid-template-areas_'] div:has(> div > textarea) {
@@ -1204,6 +1248,30 @@
   .BaseLayout-contents {
     min-width: 0 !important;
   }
+  /* トップ(/)は .BaseLayout-container を持たず body 直下が
+     .BaseUniLayout-main のため、上の解除が効かない。自分自身にも
+     適用して PC の多カラム・固定幅を解除する。 */
+  .BaseUniLayout-main,
+  .BaseUniLayout-footer {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+  /* トップの各セクションは 1007px 固定 + 左右 109px 余白で中央寄せ
+     されている。端末幅いっぱいに広げる。 */
+  .TopPage-section,
+  .TopPage-wideSection,
+  .TopPage-stageArea,
+  .TopPage-footer {
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
 
   /* 旧レイアウトの本文・フッター内に残る固定幅コンポーネント
      (1024pxのセクション、672pxのプレイヤー枠、670pxのランキング枠等)
@@ -1215,6 +1283,18 @@
   .BaseUniLayout-main *,
   .BaseUniLayout-footer * {
     min-width: 0 !important;
+    max-width: 100% !important;
+  }
+  /* 置換要素は属性の width が残り、max-width だけでは
+     ページ幅を超えることがあるため実寸も抑える。 */
+  .BaseLayout-main :is(iframe, img, video),
+  .BaseUniLayout-main :is(iframe, img, video) {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+  /* 広告 iframe は属性の width が親より大きく、親が overflow:visible
+     のためページ全体を横へ広げてしまう。親幅に従わせる。 */
+  iframe[src*='ads.nicovideo.jp'] {
     max-width: 100% !important;
   }
 
@@ -1306,10 +1386,30 @@
      common-header-* は CSS Modules の「接頭辞+ハッシュ」classで、
      ハッシュが変わっても接頭辞は安定するためここだけ例外として
      依存する(コンポーネントごと改名された場合は要追従)。 */
-  .CommonHeader [class*='common-header-'] {
+  /* 旧ヘッダー(#CommonHeader)は端末幅に収め、ナビは1段のまま
+     横スクロールで受ける。高さを自動にしておかないと、折り返した
+     行や右クラスタ(通知/アカウント)が切れる。 */
+  #CommonHeader,
+  .CommonHeader {
+    width: 100% !important;
     min-width: 0 !important;
     max-width: 100% !important;
-    flex-wrap: wrap !important;
+    height: auto !important;
+    min-height: 44px !important;
+    overflow: visible !important;
+  }
+  .CommonHeader > [class*='common-header-'],
+  .CommonHeader .HeaderContainer {
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    flex-wrap: nowrap !important;
+    scrollbar-width: none !important;
+  }
+  /* 葉の項目は縮小させない(潰れると文字が1字ずつ縦積みになる)。 */
+  .CommonHeader :is(a, button, li, summary) {
+    flex: 0 0 auto !important;
+    min-width: auto !important;
+    white-space: nowrap !important;
   }
   .HeaderContainer {
     width: auto !important;
