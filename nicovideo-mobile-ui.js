@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.13
+// @version      1.3.14
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -268,6 +268,10 @@
   let compensationFrame = 0;
   // focusout 後のキーボード非表示フォールバック用タイマー。
   let keyboardFallbackTimer = 0;
+  // ピンチズーム判定用: 複数指タッチの最終検出時刻。
+  // ダブルタップズームをピンチと誤判定すると補正が解除されて
+  // ページ全体が縮むため、複数指のときだけピンチ扱いにする。
+  let lastMultiTouchAt = 0;
 
   // visualViewport.height が基準より大幅に縮んだらキーボード表示中。
   // 基準はキーボードが閉じたときに追従させる。
@@ -352,7 +356,11 @@
 
       // visualViewport.scale が基準から 0.1 以上逸脱していたら
       // ユーザーのピンチズームとみなし、基準は上書きせず補正を解除する。
-      if (!userZooming && baselineVisualScale > 0 &&
+      // ただし複数指のタッチを伴わない変化（ダブルタップズーム等）は
+      // ピンチではないので解除しない。解除すると補正が外れてページ全体が
+      // 縮み、「レイアウトが遠くなる」症状になるため。
+      const pinchLikely = Date.now() - lastMultiTouchAt < 800;
+      if (!userZooming && pinchLikely && baselineVisualScale > 0 &&
           Math.abs(visualScale - baselineVisualScale) >= 0.1) {
         userZooming = true;
         scaleStableSince = Date.now();
@@ -546,6 +554,24 @@
    };
    document.addEventListener('focusin', onTextEntryFocusChange, true);
    document.addEventListener('focusout', onTextEntryFocusChange, true);
+  // 複数指タッチを記録し、ピンチとダブルタップを区別する。
+  const markMultiTouch = (event) => {
+    if (event.touches && event.touches.length > 1) {
+      lastMultiTouchAt = Date.now();
+    }
+  };
+  window.addEventListener('touchstart', markMultiTouch, {
+    passive: true,
+    capture: true
+  });
+  window.addEventListener('touchmove', markMultiTouch, {
+    passive: true,
+    capture: true
+  });
+  window.addEventListener('touchend', markMultiTouch, {
+    passive: true,
+    capture: true
+  });
    // 画面回転は自己発火抑制・rAF 集約の対象外として即座に再判定する。
    window.addEventListener(
      'orientationchange',
@@ -806,6 +832,13 @@
     max-width: calc(100vw / var(--nui-desktop-zoom, 1) - 16px) !important;
     left: 8px !important;
     right: auto !important;
+    /* 候補・履歴が画面いっぱいに広がると、外側の空白をタップして
+       閉じられなくなる。zoom 補正時は dvh も係数で割り、
+       常に画面のおよそ半分に収める。 */
+    max-height: calc(50dvh / var(--nui-desktop-zoom, 1)) !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain !important;
+    -webkit-overflow-scrolling: touch;
   }
   /* 現行ヘッダーの外部リンクも従来の方針どおり非表示にする
      (ニコニコ系ドメインは残す)。 */
@@ -927,10 +960,23 @@
      height: auto !important;
      min-height: 0 !important;
      row-gap: 8px !important;
-     /* auto は overflow-y も auto に計算されスクロールコンテナ化し、
-        折り返した共有ボタンがポート外へクリップされる。clip なら
-        スクロールコンテナを作らず、折り返し全体を描画できる。 */
-     overflow-x: clip !important;
+     /* auto はスクロールコンテナ化してボタンをクリップし、clip も
+        直交軸が clip に計算されるため、いいね/… が開くポップオーバー
+        まで切り取られる。折り返しだけで収まるので visible にする。 */
+     overflow: visible !important;
+   }
+   /* 操作バー周辺のダブルタップズームを抑止する。
+      ダブルタップで visualViewport.scale が動くと補正が解除され、
+      ページ全体が縮んだように見えるため。 */
+   section[class*='grid-template-areas_'] :is(
+     div:has(> div > div > textarea),
+     div:has(> div > textarea),
+     div:has(> textarea)
+   ),
+   section[class*='grid-template-areas_'] button,
+   header[class*='h_webHeader.height'] button,
+   header[class*='h_webHeader.height'] a {
+     touch-action: manipulation !important;
    }
   section[class*='grid-template-areas_'] div:has(> div > textarea) {
     flex: 1 1 auto !important;
