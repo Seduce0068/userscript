@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.14
+// @version      1.3.15
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -697,6 +697,11 @@
      > div[class*='z_backward'] {
      display: none !important;
    }
+  /* 現行ヘッダーにも同じ装飾層が残っており、右端で切れて
+     赤い断片のように見える。旧ヘッダーと同じ方針で非表示にする。 */
+  header[class*='h_webHeader.height'] [class*='z_backward'] {
+    display: none !important;
+  }
 
    /* ヘッダー右側の外部広告バナー(例: Amazon)は非表示。
       広告画像が約230〜525px を占有し、検索欄が幅0に潰れてしまうため。
