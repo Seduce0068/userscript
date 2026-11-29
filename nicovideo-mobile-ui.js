@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.6
+// @version      1.3.7
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -246,6 +246,9 @@
   const USER_ZOOM_STABLE_MS = 500;
   // visualViewport.height の基準からの差分でソフトキーボードを検知する。
   const KEYBOARD_HEIGHT_DELTA = 120;
+  // focusout 後に visualViewport.height が基準へ戻らない場合の
+  // キーボード非表示フォールバック時間(ms)。
+  const KEYBOARD_FALLBACK_MS = 1000;
 
   let appliedZoom = 0;
   let baseLayoutWidth = 0;
@@ -263,6 +266,8 @@
   let suppressResizeUntil = 0;
   let compensationTimer = 0;
   let compensationFrame = 0;
+  // focusout 後のキーボード非表示フォールバック用タイマー。
+  let keyboardFallbackTimer = 0;
 
   // visualViewport.height が基準より大幅に縮んだらキーボード表示中。
   // 基準はキーボードが閉じたときに追従させる。
@@ -478,9 +483,43 @@
      });
    }
    // 入力欄のフォーカス/ブラーでもキーボード状態を見直して再評価する。
-   const onTextEntryFocusChange = () => {
+   const onTextEntryFocusChange = (event) => {
+     clearTimeout(keyboardFallbackTimer);
+     keyboardFallbackTimer = 0;
      updateKeyboardState();
      scheduleCompensation();
+     if (!event || event.type !== 'focusout') {
+       return;
+     }
+     // focusout 直後は activeElement が入力欄のままになることがある。
+     // 次のフレームで再確認し、入力欄でなくなった時点で必ず再評価する。
+     const recheckFocus = () => {
+       if (isTextEntryFocused()) {
+         return;
+       }
+       updateKeyboardState();
+       scheduleCompensation();
+     };
+     if (typeof window.requestAnimationFrame === 'function') {
+       window.requestAnimationFrame(recheckFocus);
+     } else {
+       setTimeout(recheckFocus, 0);
+     }
+     // visualViewport.height が基準へ戻らない場合の保険。
+     // タイムアウト後もフォーカスが外れていればキーボード非表示とみなす。
+     keyboardFallbackTimer = setTimeout(() => {
+       keyboardFallbackTimer = 0;
+       if (isTextEntryFocused()) {
+         return;
+       }
+       const vv = window.visualViewport;
+       if (vv && typeof vv.height === 'number' && vv.height > 0) {
+         // 現在の高さを新基準にして、以降の再計算で true に戻らないようにする。
+         baselineVisualViewportHeight = vv.height;
+       }
+       keyboardVisible = false;
+       scheduleCompensation();
+     }, KEYBOARD_FALLBACK_MS);
    };
    document.addEventListener('focusin', onTextEntryFocusChange, true);
    document.addEventListener('focusout', onTextEntryFocusChange, true);
@@ -830,10 +869,13 @@
      flex-wrap: wrap !important;
      max-width: 100% !important;
      min-width: 0 !important;
+     height: auto !important;
+     min-height: 0 !important;
      row-gap: 8px !important;
-     /* html/body の overflow-x:hidden でボタンが不可逆に隠れないよう、
-        ボタン群自体では横スクロールを許可する。 */
-     overflow-x: auto !important;
+     /* auto は overflow-y も auto に計算されスクロールコンテナ化し、
+        折り返した共有ボタンがポート外へクリップされる。clip なら
+        スクロールコンテナを作らず、折り返し全体を描画できる。 */
+     overflow-x: clip !important;
    }
   section[class*='grid-template-areas_'] div:has(> div > textarea) {
     flex: 1 1 auto !important;
