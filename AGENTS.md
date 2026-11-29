@@ -133,6 +133,18 @@ generated:
   [Violentmonkey](https://violentmonkey.github.io)を使う。
 - Windows向け手順ではなく、Linux/Kubuntu向けの手順を提供する。
 
+### ブラウザ調査
+
+- ブラウザ上の挙動調査には Firefox DevTools MCP を主に使う。
+  Playwright は自動テスト専業とし、内部の詳細調査には使わない
+  （2026-11-29 ユーザー明示）。
+- 「押しても効かない」「候補が変な場所に出る」際は、DOM の有無
+  だけでなく computed style と `getBoundingClientRect` /
+  `transform` を確認する。サイト側の `position:fixed` /
+  `absolute` と `transform` が 1 カラム化・zoom 補正で画面外へ
+  飛ぶ事例が 2026-11-29 に発生した（共有パネル y=-1010、
+  検索候補 x=3056 / translate(1515px, 210px)）。
+
 ### 配布と自動更新
 
 - `@version` を上げた場合は `git push origin master` まで完了させる。
