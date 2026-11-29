@@ -142,6 +142,30 @@ status: current
       - 検証: `/` と `/video_top` でヘッダー44px・1段ナビ・
         `documentElement.scrollWidth == innerWidth` を実測
 
+## ドッグフーディング結果（2026-11-30、1.3.17）
+
+- [x] モーダルが画面外に出て「反応がない/遠い」に見える問題
+      - 全画面ラッパーが `w_[100vw] h_[100vh]` のため zoom 補正下で
+        実測 4169x5105 に拡大し、中央のダイアログが画面外へ。
+        実画面サイズへ割り戻して解消
+- [x] 「…」メニューが画面外（実測 y=-4050）に出る問題
+      - サイトが body 直下ラッパーの transform で位置決めしており、
+        zoom で座標系が二重スケールされていた。transform を切り
+        画面下部シートへ変更
+- [x] トップのフッターが幅1pxに潰れて文字が縦積みになる問題
+      - `FooterAreaContainer-left` が flex で 1px まで収縮。
+        折り返し可能な幅を与えて 212px へ
+- [x] 主要ページの横はみ出し・潰れの再点検
+      - `/` `/video_top` `/search` `/ranking` `/tag` `/user` で
+        `scrollWidth == innerWidth` を確認
+
+### 残る軽微な所見
+
+- `CrossSearch-rowService`（動画/静画/生放送タブ）が 39px 幅。
+  アイコン+ラベルの縦組み設計のため実害は小さいが、余裕は少ない。
+- 3点メニューの `max-height` が zoom で割られておらず、
+  項目数が多いと画面下端に近づく（現状は収まっている）。
+
 ## メモ
 
 - グローバルTODO: `~/.config/opencode/todo.md`（複数プロジェクト横断のタスク用）。
