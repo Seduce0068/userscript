@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.3
+// @version      1.3.4
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -109,8 +109,10 @@
   function ensureViewportMeta() {
     const INJECTED_ATTR = 'data-nui-viewport-injected';
     // 再実行時は自スクリプトが付けた補完 meta を再利用し、1個に正規化する。
+    // 属性セレクタは [attr] または [attr="値"] の形式。
+    // ["attr"] は無効な CSS セレクタなので注意。
     const injected = document.querySelectorAll(
-      'meta[name="viewport"]["' + INJECTED_ATTR + '"]'
+      'meta[name="viewport"][' + INJECTED_ATTR + ']'
     );
     let ours = injected.length ? injected[0] : null;
     for (let i = 1; i < injected.length; i++) {

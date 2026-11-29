@@ -79,6 +79,11 @@ if (hashedClass) {
     errors.push('ハッシュ固定の class が残っています: ' + hashedClass[0]);
 }
 
+// ["attr"] 形式の属性セレクタは無効。文字列連結でも検出する。
+if (/'\["'\s*\+\s*[A-Za-z_$][\w$]*\s*\+\s*'"\]'/.test(text)) {
+    errors.push('不正な属性セレクタの連結が残っています（["attr"] は無効）');
+}
+
 const cssMatch = text.match(/const\s+MOBILE_CSS\s*=\s*String\.raw`([\s\S]*?)`;/);
 if (!cssMatch) {
     errors.push('MOBILE_CSS が String.raw で囲まれていません');
