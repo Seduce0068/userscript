@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.8
+// @version      1.3.9
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -805,6 +805,22 @@
     width: 100% !important;
     max-width: 100% !important;
     padding: 8px 8px 0 !important;
+  }
+
+  /* 共有パネルはサイト側が position:fixed のサイドバー(z_docked)内に
+     ドッキングして表示する。上記で sidebar を下へ回すと fixed の基準が
+     ずれ、パネルが画面外上部に出て「押しても反応がない」ように見える。
+     1カラム時はパネルを画面内へ戻す。 */
+  section[class*='grid-template-areas_']
+    [class*='grid-area_[sidebar]']
+    [class*='z_docked'] {
+    top: 56px !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    height: auto !important;
+    max-height: calc(100dvh - 72px) !important;
+    overflow-y: auto !important;
   }
 
   /* player / bottom / sidebar の各エリアを全幅化 */
