@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.4
+// @version      1.3.5
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -239,18 +239,67 @@
   const ZOOM_HYSTERESIS = 0.002;
   // zoom 書き換え直後にブラウザが発火する resize を無視する時間(ms)。
   const SELF_RESIZE_SUPPRESS_MS = 200;
+  // 高速点滅防止: 付与後 1000ms は解除しない、
+  // 解除後 1000ms は再付与しないラッチ(ms)。
+  const CLASS_LATCH_MS = 1000;
+  // scale が基準へ戻ってから「操作完了」とみなすまでの安定時間(ms)。
+  const USER_ZOOM_STABLE_MS = 500;
+  // visualViewport.height の基準からの差分でソフトキーボードを検知する。
+  const KEYBOARD_HEIGHT_DELTA = 120;
 
   let appliedZoom = 0;
   let baseLayoutWidth = 0;
   // ユーザーのピンチズーム判定用の基準 scale と、ズーム中フラグ。
   let baselineVisualScale = 0;
+  let lastVisualScale = 0;
+  let scaleStableSince = 0;
   let userZooming = false;
+  // クラス付け外しのラッチ用タイムスタンプ。
+  let lastClassApplyAt = 0;
+  let lastClassRemoveAt = 0;
+  // ソフトキーボード検知用の基準高さと状態。
+  let baselineVisualViewportHeight = 0;
+  let keyboardVisible = false;
   let suppressResizeUntil = 0;
   let compensationTimer = 0;
   let compensationFrame = 0;
 
-  const removeDesktopViewportCompensation = () => {
+  // visualViewport.height が基準より大幅に縮んだらキーボード表示中。
+  // 基準はキーボードが閉じたときに追従させる。
+  const updateKeyboardState = () => {
+    const vv = window.visualViewport;
+    if (!vv || typeof vv.height !== 'number' || vv.height <= 0) {
+      keyboardVisible = false;
+      return;
+    }
+    if (!baselineVisualViewportHeight) {
+      baselineVisualViewportHeight = vv.height;
+      return;
+    }
+    keyboardVisible =
+      baselineVisualViewportHeight - vv.height > KEYBOARD_HEIGHT_DELTA;
+    if (!keyboardVisible && vv.height > baselineVisualViewportHeight) {
+      baselineVisualViewportHeight = vv.height;
+    }
+  };
+
+  // 入力欄へフォーカスがある間もキーボード表示中と同じく補正を止める。
+  const isTextEntryFocused = () => {
+    const el = document.activeElement;
+    if (!el || el.nodeType !== 1) return false;
+    return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+  };
+
+  // force は画面回転の即時再判定にだけ使う。
+  const removeDesktopViewportCompensation = (force) => {
     if (!appliedZoom) {
+      return;
+    }
+    // 付与直後の解除は 1000ms 待つ(高速点滅防止)。
+    if (!force && Date.now() - lastClassApplyAt < CLASS_LATCH_MS) {
+      return;
+    }
+    if (!force && (keyboardVisible || isTextEntryFocused())) {
       return;
     }
     const root = document.documentElement;
@@ -259,14 +308,24 @@
       root.style.removeProperty('--nui-desktop-zoom');
       // class/var を外した直後の resize で即座に再適用されないよう抑制する。
       suppressResizeUntil = Date.now() + SELF_RESIZE_SUPPRESS_MS;
+      lastClassRemoveAt = Date.now();
     }
     appliedZoom = 0;
     log('desktop-viewport compensation removed');
   };
 
   const applyDesktopViewportCompensation = () => {
+    updateKeyboardState();
+    // キーボード表示中・入力欄フォーカス中は適用/解除の両方をスキップする。
+    if (keyboardVisible || isTextEntryFocused()) {
+      return;
+    }
     // zoom 書き換え直後の自己発火 resize は無視する。
     if (Date.now() < suppressResizeUntil) {
+      return;
+    }
+    // 解除直後の再付与も 1000ms 待つ(高速点滅防止)。
+    if (Date.now() - lastClassRemoveAt < CLASS_LATCH_MS) {
       return;
     }
 
@@ -277,22 +336,39 @@
 
     const visualScale = window.visualViewport && window.visualViewport.scale;
     const hasVisualScale = typeof visualScale === 'number';
-    // 初回適用時(未適用で scale が数値)にユーザーズーム判定の基準を記録する。
-    // いったんズーム中と判定した後は、ズームが戻るまで基準を上書きしない。
-    if (appliedZoom === 0 && hasVisualScale && !userZooming) {
-      baselineVisualScale = visualScale;
-    }
-    // visualViewport.scale が基準から 0.1 以上逸脱していたら
-    // ユーザーのピンチズームとみなし、補正を解除して以降の適用を抑止する。
-    // scale が基準へ戻ったら抑止を解除する。
-    // (自己発火 suppression 中は上で return しているため判定しない)
     if (hasVisualScale) {
-      if (Math.abs(visualScale - baselineVisualScale) >= 0.1) {
+      // scale が変化したら安定タイマーをリセットする。
+      if (Math.abs(visualScale - (lastVisualScale || visualScale)) >= 0.01) {
+        scaleStableSince = Date.now();
+        lastVisualScale = visualScale;
+      }
+      const scaleStable =
+        !scaleStableSince || Date.now() - scaleStableSince >= USER_ZOOM_STABLE_MS;
+
+      // visualViewport.scale が基準から 0.1 以上逸脱していたら
+      // ユーザーのピンチズームとみなし、基準は上書きせず補正を解除する。
+      if (!userZooming && baselineVisualScale > 0 &&
+          Math.abs(visualScale - baselineVisualScale) >= 0.1) {
         userZooming = true;
+        scaleStableSince = Date.now();
         removeDesktopViewportCompensation();
         return;
       }
-      userZooming = false;
+      // 基準へ戻ってから最低 500ms 安定するまで「操作完了」へ戻さない。
+      if (userZooming) {
+        if (scaleStable && Math.abs(visualScale - baselineVisualScale) < 0.1) {
+          userZooming = false;
+          scaleStableSince = Date.now();
+        } else {
+          // ズーム中は再適用しない(解除はラッチ満了後に再試行)。
+          removeDesktopViewportCompensation();
+          return;
+        }
+      }
+      // 基準の上書きは操作完了後(キーボード非表示・scale 安定時)のみ。
+      if (appliedZoom === 0 && scaleStable) {
+        baselineVisualScale = visualScale;
+      }
     }
 
     // zoom 適用後は innerWidth が zoom の影響で変わるため、初回適用前の
@@ -339,6 +415,7 @@
     appliedZoom = zoom;
     root.style.setProperty('--nui-desktop-zoom', zoom.toFixed(3));
     root.classList.add('nui-desktop-compensated');
+    lastClassApplyAt = Date.now();
     // ここで innerWidth が変わり resize が飛ぶため短時間だけ無視する。
     suppressResizeUntil = Date.now() + SELF_RESIZE_SUPPRESS_MS;
     log(
@@ -349,8 +426,9 @@
     );
   };
 
-  const scheduleCompensation = () => {
-    // 即時適用は行わず requestAnimationFrame で1フレーム1回に集約する。
+   const scheduleCompensation = () => {
+     updateKeyboardState();
+     // 即時適用は行わず requestAnimationFrame で1フレーム1回に集約する。
     if (typeof window.requestAnimationFrame === 'function') {
       if (!compensationFrame) {
         compensationFrame = window.requestAnimationFrame(() => {
@@ -361,13 +439,18 @@
     } else {
       applyDesktopViewportCompensation();
     }
-    // 既存の 250ms trailing timer は維持する。
-    clearTimeout(compensationTimer);
-    compensationTimer = setTimeout(() => {
-      compensationTimer = 0;
-      applyDesktopViewportCompensation();
-    }, 250);
-  };
+     // trailing timer を 100ms に短縮する。自己発火 suppression が
+     // 残っている間に満了しても再計算せず、切れてから改めてスケジュールする。
+     clearTimeout(compensationTimer);
+     compensationTimer = setTimeout(() => {
+       compensationTimer = 0;
+       if (Date.now() < suppressResizeUntil) {
+         scheduleCompensation();
+         return;
+       }
+       applyDesktopViewportCompensation();
+     }, 100);
+   };
 
   if (document.readyState === 'loading') {
     document.addEventListener(
@@ -389,26 +472,40 @@
   }
 
   window.addEventListener('resize', scheduleCompensation, { passive: true });
-  if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', scheduleCompensation, {
-      passive: true
-    });
-  }
-  // 画面回転は自己発火抑制・rAF 集約の対象外として即座に再判定する。
-  window.addEventListener(
-    'orientationchange',
-    () => {
-      suppressResizeUntil = 0;
-      if (compensationFrame && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(compensationFrame);
-        compensationFrame = 0;
-      }
-      // 一旦解除して appliedZoom=0 を経由させ、baseLayoutWidth を
-      // 回転後の新しい innerWidth で採取し直す。
-      removeDesktopViewportCompensation();
-      suppressResizeUntil = 0;
-      applyDesktopViewportCompensation();
-    },
+   if (window.visualViewport) {
+     window.visualViewport.addEventListener('resize', scheduleCompensation, {
+       passive: true
+     });
+   }
+   // 入力欄のフォーカス/ブラーでもキーボード状態を見直して再評価する。
+   const onTextEntryFocusChange = () => {
+     updateKeyboardState();
+     scheduleCompensation();
+   };
+   document.addEventListener('focusin', onTextEntryFocusChange, true);
+   document.addEventListener('focusout', onTextEntryFocusChange, true);
+   // 画面回転は自己発火抑制・rAF 集約の対象外として即座に再判定する。
+   window.addEventListener(
+     'orientationchange',
+     () => {
+       suppressResizeUntil = 0;
+       // 回転は明示的なユーザー操作なのでラッチを外して即座に再判定する。
+       lastClassApplyAt = 0;
+       lastClassRemoveAt = 0;
+       baselineVisualViewportHeight = 0;
+       keyboardVisible = false;
+       scaleStableSince = 0;
+       if (compensationFrame && typeof window.cancelAnimationFrame === 'function') {
+         window.cancelAnimationFrame(compensationFrame);
+         compensationFrame = 0;
+       }
+       // 一旦解除して appliedZoom=0 を経由させ、baseLayoutWidth を
+       // 回転後の新しい innerWidth で採取し直す。
+       removeDesktopViewportCompensation(true);
+       lastClassRemoveAt = 0;
+       suppressResizeUntil = 0;
+       applyDesktopViewportCompensation();
+     },
     { passive: true }
   );
 
@@ -470,60 +567,60 @@
    *    で横幅が決まるため、端末幅に収まるよう圧縮する。
    * ================================================================ */
 
-  header:has(> a[data-anchor-area='web_header']) {
-    width: 100% !important;
-    min-width: 0 !important;
-    padding-left: 8px !important;
-    padding-right: 4px !important;
-  }
+  header:not([class*='h_webHeader.height']):has(> a[data-anchor-area='web_header']) {
+     width: 100% !important;
+     min-width: 0 !important;
+     padding-left: 8px !important;
+     padding-right: 4px !important;
+   }
 
-  /* ロゴ: 136x20 の SVG を縮小 */
-  header:has(> a[data-anchor-area='web_header'])
-    > a[data-anchor-area='web_header'] svg {
-    width: 84px !important;
-    min-width: 0 !important;
-    height: 12px !important;
-  }
+   /* ロゴ: 136x20 の SVG を縮小 */
+  header:not([class*='h_webHeader.height']):has(> a[data-anchor-area='web_header'])
+     > a[data-anchor-area='web_header'] svg {
+     width: 84px !important;
+     min-width: 0 !important;
+     height: 12px !important;
+   }
 
-  /* 検索欄: min-width: 240px を解除し、余り幅を吸収させる */
-  header:has(> a[data-anchor-area='web_header'])
-    div:has(> form[role='search']) {
-    flex: 1 1 0 !important;
-    min-width: 0 !important;
-    margin-left: 8px !important;
-  }
-  header:has(> a[data-anchor-area='web_header']) form[role='search'] {
-    min-width: 0 !important;
-    max-width: 100% !important;
-  }
+   /* 検索欄: min-width: 240px を解除し、余り幅を吸収させる */
+  header:not([class*='h_webHeader.height']):has(> a[data-anchor-area='web_header'])
+     div:has(> form[role='search']) {
+     flex: 1 1 0 !important;
+     min-width: 0 !important;
+     margin-left: 8px !important;
+   }
+  header:not([class*='h_webHeader.height']):has(> a[data-anchor-area='web_header']) form[role='search'] {
+     min-width: 0 !important;
+     max-width: 100% !important;
+   }
 
-  /* 右側アイコン群: 内容幅を維持したまま縮小を許可。
-     ※ ヘッダー直下の最後の div を右クラスタとして扱う(構造が
-        変わった場合はここを追従する)。 */
-  header:has(> a[data-anchor-area='web_header']) > div:last-child {
-    flex: 0 1 auto !important;
-    min-width: 0 !important;
-    padding-right: 0 !important;
-  }
+   /* 右側アイコン群: 内容幅を維持したまま縮小を許可。
+      ※ ヘッダー直下の最後の div を右クラスタとして扱う(構造が
+         変わった場合はここを追従する)。 */
+  header:not([class*='h_webHeader.height']):has(> a[data-anchor-area='web_header']) > div:last-child {
+     flex: 0 1 auto !important;
+     min-width: 0 !important;
+     padding-right: 0 !important;
+   }
 
-  /* ヘッダー右側の装飾バナー(左に-64px張り出す684px幅)は非表示 */
-  header:has(> a[data-anchor-area='web_header'])
-    > div:last-child
-    > div[class*='z_backward'] {
-    display: none !important;
-  }
+   /* ヘッダー右側の装飾バナー(左に-64px張り出す684px幅)は非表示 */
+  header:not([class*='h_webHeader.height']):has(> a[data-anchor-area='web_header'])
+     > div:last-child
+     > div[class*='z_backward'] {
+     display: none !important;
+   }
 
-  /* ヘッダー右側の外部広告バナー(例: Amazon)は非表示。
-     広告画像が約230〜525px を占有し、検索欄が幅0に潰れてしまうため。
-     ※ 右クラスタ内のニコニコ外リンクをまとめて隠すため、将来ここに
-        正当な外部リンクが増えた場合は巻き添えになる。
-        (qa.nicovideo.jp 等のニコニコ系外部リンクは対象外)
-        広告を表示したい場合はこのブロックを削除する。 */
-  header:has(> a[data-anchor-area='web_header'])
-    > div:last-child
-    a[target='_blank']:not([href*='nicovideo.jp']) {
-    display: none !important;
-  }
+   /* ヘッダー右側の外部広告バナー(例: Amazon)は非表示。
+      広告画像が約230〜525px を占有し、検索欄が幅0に潰れてしまうため。
+      ※ 右クラスタ内のニコニコ外リンクをまとめて隠すため、将来ここに
+         正当な外部リンクが増えた場合は巻き添えになる。
+         (qa.nicovideo.jp 等のニコニコ系外部リンクは対象外)
+         広告を表示したい場合はこのブロックを削除する。 */
+  header:not([class*='h_webHeader.height']):has(> a[data-anchor-area='web_header'])
+     > div:last-child
+     a[target='_blank']:not([href*='nicovideo.jp']) {
+     display: none !important;
+   }
 
   /* --- 現行(2026-10)のPC版ヘッダー --------------------------------
      旧 header:has(> a[data-anchor-area='web_header']) とは別に、
@@ -601,23 +698,42 @@
     min-width: 0 !important;
     height: 12px !important;
   }
-  html.nui-desktop-compensated
-    header[class*='h_webHeader.height']
-    > div[class*='flex-b_webHeaderSearchBar'] {
-    flex: 1 1 0 !important;
-    min-width: 0 !important;
-    margin-left: 4px !important;
-  }
-  html.nui-desktop-compensated
-    header[class*='h_webHeader.height']
-    > div[class*='flex-b_webHeaderSearchBar'] * {
-    min-width: 0 !important;
-  }
-  html.nui-desktop-compensated
-    header[class*='h_webHeader.height']
-    > div[class*='flex-b_webHeaderSearchBar'] form {
-    min-width: 0 !important;
+  /* 検索欄の幅確保は補正の有無にかかわらず常時適用する。
+     48px 縮小/fixed 化(上)は補正時のみのまま維持する。 */
+  header[class*='h_webHeader.height']
+     > div[class*='flex-b_webHeaderSearchBar'] {
+     flex: 1 1 0 !important;
+     min-width: 0 !important;
+     margin-left: 4px !important;
+   }
+  header[class*='h_webHeader.height']
+     > div[class*='flex-b_webHeaderSearchBar'] * {
+     min-width: 0 !important;
+   }
+  header[class*='h_webHeader.height']
+     > div[class*='flex-b_webHeaderSearchBar'] form {
+     min-width: 0 !important;
+     max-width: 100% !important;
+   }
+  /* 検索フォームへ実効下限を与え、検索ボタンが入力欄へ被らないようにする。 */
+  header[class*='h_webHeader.height'] form[role='search'] {
+    min-width: min(200px, 100%) !important;
     max-width: 100% !important;
+    flex: 1 1 auto !important;
+  }
+  header[class*='h_webHeader.height'] form[role='search'] input {
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+  }
+  header[class*='h_webHeader.height'] form[role='search'] button {
+    min-width: 0 !important;
+    flex: 0 0 auto !important;
+  }
+  /* 現行ヘッダーの外部リンクも従来の方針どおり非表示にする
+     (ニコニコ系ドメインは残す)。 */
+  header[class*='h_webHeader.height']
+    a[target='_blank']:not([href*='nicovideo.jp']) {
+    display: none !important;
   }
 
   /* ================================================================
@@ -682,32 +798,43 @@
   /* コメント入力欄: JSがinline styleで min-width: 380px を設定するため、
      そのままだとスマホ幅で横にはみ出す。textarea を含む構造に絞り、
       プレイヤー枠等の正当な inline min-width は守る。 */
-  [class*='grid-area_[player]'] textarea[style*='min-width'],
-  [class*='grid-area_[player]'] div:has(> textarea)[style*='min-width'],
-  [class*='grid-area_[player]'] div:has(> div > textarea)[style*='min-width'] {
-    min-width: 0 !important;
-  }
+  /* 深さに依存せず、textarea を含む inline min-width を確実に解除する。 */
+  [class*='grid-area_[player]'] [style*='min-width']:has(textarea),
+  [class*='grid-area_[player]'] textarea[style*='min-width'] {
+     min-width: 0 !important;
+   }
 
-  /* プレイヤー直下の操作バー(コメント入力 + いいね/共有等)は
-     PC版では「入力欄 + ボタン群」の1行・高さ40px固定で組まれており、
-     狭い画面ではボタン群がはみ出して下のタイトル行に重なる。
-     入力欄を1段目、ボタン群を2段目に縦積みし、高さ制約を解除する。 */
-  section[class*='grid-template-areas_'] div:has(> div > div > textarea) {
-    flex-direction: column !important;
-    align-items: stretch !important;
-    flex-wrap: nowrap !important;
-    height: auto !important;
-    row-gap: 8px !important;
-  }
-  /* 2段目のボタン群(textarea を含まない兄弟)も端末幅で折り返す。
-     親の column / nowrap は維持したまま、ボタン群内部だけを折り返す。 */
-  section[class*='grid-template-areas_'] div:has(> div > div > textarea)
-    > div:not(:has(textarea)) {
-    flex-wrap: wrap !important;
-    max-width: 100% !important;
-    min-width: 0 !important;
-    row-gap: 8px !important;
-  }
+   /* プレイヤー直下の操作バー(コメント入力 + いいね/共有等)は
+      PC版では「入力欄 + ボタン群」の1行・高さ40px固定で組まれており、
+      狭い画面ではボタン群がはみ出して下のタイトル行に重なる。
+      入力欄を1段目、ボタン群を2段目に縦積みし、高さ制約を解除する。 */
+   /* DOM の深さが変わっても効くよう :is() の複候補で受ける。 */
+   section[class*='grid-template-areas_'] :is(
+     div:has(> div > div > textarea),
+     div:has(> div > textarea),
+     div:has(> textarea)
+   ) {
+     flex-direction: column !important;
+     align-items: stretch !important;
+     flex-wrap: nowrap !important;
+     height: auto !important;
+     row-gap: 8px !important;
+   }
+   /* 2段目のボタン群(textarea を含まない兄弟)も端末幅で折り返す。
+      親の column / nowrap は維持したまま、ボタン群内部だけを折り返す。 */
+   section[class*='grid-template-areas_'] :is(
+     div:has(> div > div > textarea),
+     div:has(> div > textarea),
+     div:has(> textarea)
+   ) > div:not(:has(textarea)) {
+     flex-wrap: wrap !important;
+     max-width: 100% !important;
+     min-width: 0 !important;
+     row-gap: 8px !important;
+     /* html/body の overflow-x:hidden でボタンが不可逆に隠れないよう、
+        ボタン群自体では横スクロールを許可する。 */
+     overflow-x: auto !important;
+   }
   section[class*='grid-template-areas_'] div:has(> div > textarea) {
     flex: 1 1 auto !important;
     min-width: 0 !important;
