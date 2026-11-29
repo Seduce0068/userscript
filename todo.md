@@ -130,6 +130,17 @@ status: current
         クリップを解消
 - [x] 現行ヘッダーの装飾層 `z_backward` 非表示（2026-11-30、
       `1.3.15` `688347b`）
+- [x] 旧レイアウトのヘッダー縦積みとダブルタップ縮小の修正
+      （2026-11-30、`1.3.16` `a16b13d`）
+      - `.nico-CommonHeaderRoot` 配下の `min-width:100%` が旧
+        `#CommonHeader` にも当たり、ナビが1行1項目で縦積みになり
+        右クラスタが切れていた。内容幅+縮小禁止へ変更
+      - `#CommonHeader` の高さを自動化、`BaseUniLayout-main` と
+        `TopPage-section` を端末幅へ、広告 iframe のはみ出しを抑止
+      - `html, body` に `touch-action: manipulation`、
+        ピンチ判定 300ms、タップ起点で補正を即時復帰
+      - 検証: `/` と `/video_top` でヘッダー44px・1段ナビ・
+        `documentElement.scrollWidth == innerWidth` を実測
 
 ## メモ
 
