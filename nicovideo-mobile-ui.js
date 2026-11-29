@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.16
+// @version      1.3.17
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -874,6 +874,40 @@
     overscroll-behavior: contain !important;
     -webkit-overflow-scrolling: touch;
   }
+  /* 「…」メニュー(共有隣の3点)は、サイトが body 直下のラッパーに
+     transform: translate(x, y) を当てて位置決めする。zoom 補正下では
+     座標系が二重スケールになり、実測 y=-4050 の画面外へ飛んで
+     「押しても何も出ない」状態になる。transform を切り、画面下部の
+     シートとして表示する。 */
+  body > div:has(> [class*='z_dropdown']) {
+    position: fixed !important;
+    top: auto !important;
+    left: 8px !important;
+    right: 8px !important;
+    bottom: 8px !important;
+    transform: none !important;
+    width: auto !important;
+  }
+  body > div:has(> [class*='z_dropdown'])
+    > [class*='z_dropdown'] {
+    width: 100% !important;
+    max-height: calc(60dvh / var(--nui-desktop-zoom, 1)) !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain !important;
+  }
+  /* モーダルの全画面ラッパーは w_[100vw] h_[100vh] で作られており、
+     html の zoom 補正下では 100vw/100vh も倍率分だけ拡大されて
+     実測 4169x5105 になる。中央寄せのダイアログが画面外へ出て
+     背景だけ暗転し、「押しても反応がない」「レイアウトが遠い」に
+     見える。実画面サイズへ割り戻す。 */
+  html.nui-desktop-compensated
+    body
+    > div[class*='pos_fixed'][class*='inset_0'] {
+    width: calc(100vw / var(--nui-desktop-zoom, 1)) !important;
+    height: calc(100vh / var(--nui-desktop-zoom, 1)) !important;
+    max-width: calc(100vw / var(--nui-desktop-zoom, 1)) !important;
+    max-height: calc(100vh / var(--nui-desktop-zoom, 1)) !important;
+  }
   /* 現行ヘッダーの外部リンクも従来の方針どおり非表示にする
      (ニコニコ系ドメインは残す)。 */
   header[class*='h_webHeader.height']
@@ -1271,6 +1305,20 @@
     margin-right: 0 !important;
     padding-left: 8px !important;
     padding-right: 8px !important;
+  }
+  /* フッターの左右カラムは親が flex で、左カラムが実測 1px まで
+     収縮して文字が1字ずつ縦積みになる。折り返し可能な幅を与える。 */
+  .FooterAreaContainer,
+  .FooterAreaContainer-left,
+  .FooterAreaContainer-right {
+    display: block !important;
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+  .TopPage-section:has(.FooterAreaContainer) {
+    display: block !important;
   }
 
   /* 旧レイアウトの本文・フッター内に残る固定幅コンポーネント
