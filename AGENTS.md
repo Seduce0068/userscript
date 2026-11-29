@@ -133,6 +133,15 @@ generated:
   [Violentmonkey](https://violentmonkey.github.io)を使う。
 - Windows向け手順ではなく、Linux/Kubuntu向けの手順を提供する。
 
+### 配布と自動更新
+
+- `@version` を上げた場合は `git push origin master` まで完了させる。
+  未 push のコミットは GitHub raw に反映されず、Violentmonkey の
+  自動更新が止まる（2026-11-29 実測）。
+- GitHub raw は CDN キャッシュ（`max-age=300`）のため、push 直後は
+  最大 5 分古い `@version` が返ることがある。
+  [更新キャッシュの事例](https://github.com/Tampermonkey/tampermonkey/issues/242)
+
 ### 参照
 
 - [markdownlint](https://github.com/DavidAnson/markdownlint)
