@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.12
+// @version      1.3.13
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -483,12 +483,35 @@
      });
    }
    // 入力欄のフォーカス/ブラーでもキーボード状態を見直して再評価する。
-   const onTextEntryFocusChange = (event) => {
+   const alignSearchPanel = () => {
+      const form = document.querySelector('header form[role="search"]');
+      const panel = Array.prototype.find.call(
+        document.querySelectorAll('[class*="z_webHeader"]'),
+        (e) => e.tagName !== 'HEADER'
+      );
+      if (!form || !panel) {
+        return;
+      }
+      const zoomValue = parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue(
+          '--nui-desktop-zoom'
+        )
+      );
+      const zoom = zoomValue > 0 ? zoomValue : 1;
+      const left = form.getBoundingClientRect().left / zoom;
+      const width = 'calc(100vw / ' + zoom.toFixed(3) + ' - ' + left.toFixed(1) + 'px - 8px)';
+      panel.style.setProperty('left', left.toFixed(1) + 'px', 'important');
+      panel.style.setProperty('width', width, 'important');
+      panel.style.setProperty('max-width', width, 'important');
+    };
+    const onTextEntryFocusChange = (event) => {
      clearTimeout(keyboardFallbackTimer);
      keyboardFallbackTimer = 0;
      updateKeyboardState();
      scheduleCompensation();
      if (!event || event.type !== 'focusout') {
+        setTimeout(alignSearchPanel, 0);
+        setTimeout(alignSearchPanel, 150);
        return;
      }
      // focusout 直後は activeElement が入力欄のままになることがある。
