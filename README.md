@@ -1,1 +1,46 @@
-# userscript
+---
+type: Reference
+title: "userscript インストールURL"
+description: "Violentmonkey の URL からインストールに使う配布 URL の一覧。"
+tags:
+  - userscript
+  - violentmonkey
+  - install
+generated:
+  by: DeepSeek Harness
+  at: "2026-11-29T16:08:00+09:00"
+---
+
+## Violentmonkey の URL からインストール
+
+Violentmonkey のダッシュボードで「URL からインストール」を選び、
+スクリプト本体の raw URL を貼り付ける。
+
+`nicovideo-mobile-ui.js` の場合は次を使う。
+
+```text
+https://raw.githubusercontent.com/Seduce0068/userscript/master/nicovideo-mobile-ui.js
+```
+
+メタデータの `@downloadURL` は `github.com/.../raw/master/...` 形式で
+302 リダイレクトを経由する。上記の `raw.githubusercontent.com` 直接の
+URL の方が更新チェックが安定するため推奨する。両方とも最新版
+（`@version 1.3.3`）を返すことを確認済み。
+
+## 他のスクリプト
+
+```text
+https://raw.githubusercontent.com/Seduce0068/userscript/master/openFilter.js
+https://gist.githubusercontent.com/Seduce0068/e4c597b30b872dc1fb247f1843825009/raw/openFilter.user.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/Force%20PWA%20Everywhere.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/globalfontchangeer-2.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/twitterTool.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/x-video-swipe-blocker.user.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/youtube-shorts-blocker.user.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/nicovideo-shorts-blocker.user.js
+```
+
+`openFilter.js` は GitHub ではなく Gist で配布されているため、
+2 行目の Gist URL を使う。GitHub の `openFilter.js` はリポジトリ内
+のソースで、インストール用ではない。
