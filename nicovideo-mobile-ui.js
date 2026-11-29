@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.10
+// @version      1.3.11
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -771,9 +771,11 @@
   /* 検索候補パネルはサイト側が position:absolute の 384px 固定幅で
      出すため、360px 画面では右へはみ出す。ヘッダー幅に収める。 */
   [class*='z_webHeader']:not(header) {
-    width: calc(100vw - 16px) !important;
+    /* zoom 補正時は 100vw が 980px のままなので係数で割り、
+       実画面幅に相当する CSS 幅へ戻す。 */
+    width: calc(100vw / var(--nui-desktop-zoom, 1) - 16px) !important;
     min-width: 0 !important;
-    max-width: calc(100vw - 16px) !important;
+    max-width: calc(100vw / var(--nui-desktop-zoom, 1) - 16px) !important;
     left: 8px !important;
     right: auto !important;
   }
