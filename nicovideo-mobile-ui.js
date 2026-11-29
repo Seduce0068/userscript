@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ニコニコ動画 PC版URL スマホUI化
 // @namespace    nicovideo-mobile-ui
-// @version      1.3.7
+// @version      1.3.8
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/nicovideo-mobile-ui.js
 // @description  PC版URL(www.nicovideo.jp)をスマホで開いたとき、幅約1240px前提のPC版レイアウトをスマホ向けUIに再構成する。
@@ -741,12 +741,12 @@
      48px 縮小/fixed 化(上)は補正時のみのまま維持する。 */
   header[class*='h_webHeader.height']
      > div[class*='flex-b_webHeaderSearchBar'] {
-     flex: 1 1 0 !important;
-     min-width: 0 !important;
+     flex: 1 1 auto !important;
+     min-width: min(200px, 100%) !important;
      margin-left: 4px !important;
    }
   header[class*='h_webHeader.height']
-     > div[class*='flex-b_webHeaderSearchBar'] * {
+     > div[class*='flex-b_webHeaderSearchBar'] *:not(form[role='search']) {
      min-width: 0 !important;
    }
   header[class*='h_webHeader.height']
