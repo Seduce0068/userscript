@@ -10,7 +10,8 @@
     "test:safety": "node tests/safety.cjs",
     "test:x-swipe": "node tests/x-video-swipe-blocker.cjs",
     "test:nicovideo": "node tests/check-nicovideo.mjs",
-    "test:firefox": "node tests/google-ai-overview.firefox.cjs"
+    "test:firefox": "node tests/google-ai-overview.firefox.cjs",
+    "test:firefox-mcp": "node tests/google-ai-overview.firefox-mcp.cjs"
   },
   "devDependencies": {
     "playwright": "1.61.1"
