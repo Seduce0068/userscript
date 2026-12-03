@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Google: hide AI Overview
 // @namespace    https://github.com/Seduce0068
-// @version      0.1.1
+// @version      0.2.0
 // @description  Google 検索結果の「AI による概要」ブロックを非表示にする。CSS と DOM スキャナの二段構え。
 // @author       Seduce0068 + opencode
 // @match        *://www.google.com/search*
@@ -37,7 +37,7 @@
 
   const AI_OVERVIEW_CSS = `
     #m-x-content,
-    div[data-hveid]:has(#m-x-content),
+    div[data-hveid]:has(> #m-x-content),
     div[data-attrid="AIOverview"],
     div[data-attrid="ai_overview"],
     div[aria-label="AI Overview"],
@@ -90,6 +90,12 @@
       if (parent.id && NEVER_HIDE_IDS.has(parent.id)) break;
       if (parent.getAttribute && parent.getAttribute('role') === 'main') break;
 
+      // 検索結果全体を包む領域には触れない
+      if (parent.querySelector('#rso, #center_col, #search, #botstuff')) break;
+
+      // 他の結果ブロック（data-hveid）を含むなら、そこは隠さない
+      if (parent.querySelectorAll('[data-hveid]').length > 0) break;
+
       const rect = parent.getBoundingClientRect();
       if (rect.height > safeHeightCeiling()) break;
 
@@ -102,12 +108,14 @@
       const attrid = (parent.getAttribute('data-attrid') || '').toLowerCase();
       if (attrid === 'aioverview' || attrid === 'ai_overview') return parent;
 
-      // Google の結果ブロック境界
+      // 単独の結果ブロック境界なら、そこで止めて隠す
       if (parent.hasAttribute('data-hveid')) return parent;
 
       best = parent;
       node = parent;
     }
+    // 最後の候補が他の結果を含むなら隠さない
+    if (best && best.querySelectorAll('[data-hveid]').length > 0) return null;
     return best;
   }
 
