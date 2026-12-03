@@ -20,7 +20,7 @@ status: current
 
 ### 優先度: 高
 
-- [ ] 実機（Android Firefox / Chrome のデスクトップサイト表示）
+- [ ] 実機（Android Edge / Chrome のデスクトップサイト表示）
       で zoom 補正の発振・ピンチ追従を検証
 - [ ] 既存 `safety.cjs` の同期競合テスト失敗を調査・修正
       （baseline。本次変更と無関係。根拠 `tests/safety.cjs:1151-1153`
