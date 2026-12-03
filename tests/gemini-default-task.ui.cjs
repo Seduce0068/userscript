@@ -1,5 +1,6 @@
 // Gemini の Chat/Task トグルを模した fixture で、ユーザースクリプトの UI 動作を検証する。
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { firefox } = require('playwright');
 
@@ -8,24 +9,38 @@ const script = fs.readFileSync(path.join(root, 'gemini-default-task.user.js'), '
 const fixture = path.join(root, 'tests/fixtures/gemini-chat-task.html');
 
 (async () => {
+  // 新規チャット判定（/app）を通すため、file:// ではなく HTTP で配信する
+  const server = http.createServer((req, res) => {
+    if ((req.url || '').split('?')[0] !== '/app') {
+      res.writeHead(404);
+      res.end('not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(fs.readFileSync(fixture));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
   const browser = await firefox.launch({ headless: true });
   const page = await browser.newPage();
-  await page.goto('file://' + fixture);
+  await page.goto(`http://127.0.0.1:${port}/app`);
 
   const before = await page.evaluate(() => ({
-    chat: document.querySelector('#chat').getAttribute('aria-selected'),
-    task: document.querySelector('#task').getAttribute('aria-selected'),
+    chat: document.querySelector('#chat').getAttribute('aria-pressed'),
+    task: document.querySelector('#task').getAttribute('aria-pressed'),
   }));
 
   await page.addScriptTag({ content: script });
   await page.waitForTimeout(400);
 
   const after = await page.evaluate(() => ({
-    chat: document.querySelector('#chat').getAttribute('aria-selected'),
-    task: document.querySelector('#task').getAttribute('aria-selected'),
+    chat: document.querySelector('#chat').getAttribute('aria-pressed'),
+    task: document.querySelector('#task').getAttribute('aria-pressed'),
   }));
 
   await browser.close();
+  server.close();
 
   const errors = [];
   if (before.chat !== 'true') errors.push('fixture の初期状態が Chat ではない');

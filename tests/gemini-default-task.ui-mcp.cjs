@@ -10,7 +10,9 @@ const fixtureDir = path.join(root, 'tests/fixtures');
 const script = fs.readFileSync(path.join(root, 'gemini-default-task.user.js'), 'utf8');
 
 const server = http.createServer((req, res) => {
-  const name = (req.url || '/').split('?')[0].replace(/^\//, '') || 'gemini-chat-task.html';
+  const pathname = (req.url || '/').split('?')[0];
+  // 新規チャット判定（/app）を通す
+  const name = pathname === '/app' ? 'gemini-chat-task.html' : pathname.replace(/^\//, '');
   const file = path.join(fixtureDir, name);
   if (!file.startsWith(fixtureDir) || !fs.existsSync(file)) {
     res.writeHead(404);
@@ -93,12 +95,12 @@ const parseToolText = (msg) => {
 
   await request('tools/call', {
     name: 'new_page',
-    arguments: { url: 'http://127.0.0.1:8766/gemini-chat-task.html', wait: 'complete' },
+    arguments: { url: 'http://127.0.0.1:8766/app', wait: 'complete' },
   });
 
   const state = `() => ({
-    chat: document.querySelector('#chat').getAttribute('aria-selected'),
-    task: document.querySelector('#task').getAttribute('aria-selected'),
+    chat: document.querySelector('#chat').getAttribute('aria-pressed'),
+    task: document.querySelector('#task').getAttribute('aria-pressed'),
   })`;
   const before = parseToolText(
     await request('tools/call', { name: 'evaluate_script', arguments: { function: state } }),

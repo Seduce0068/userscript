@@ -6,17 +6,26 @@
 </head>
 <body>
 <div id="composer">
-  <div role="tablist" id="modes">
-    <button role="tab" aria-selected="true" id="chat">Chat</button>
-    <button role="tab" aria-selected="false" id="task">Task</button>
+  <!-- 実 DOM に合わせる: gem-segmented-button が 2 つ並び、選択状態は
+       aria-pressed と wrapper の gem-segmented-button-selected に出る -->
+  <div class="gem-segmented-button-row-channel" id="modes">
+    <gem-segmented-button class="gem-segmented-button gem-segmented-button-selected" data-value="0">
+      <button id="chat" aria-pressed="true"><span class="gds-body-m">Chat</span></button>
+    </gem-segmented-button>
+    <gem-segmented-button class="gem-segmented-button" data-value="40">
+      <button id="task" aria-pressed="false"><span class="gds-body-m">Task</span></button>
+    </gem-segmented-button>
   </div>
   <textarea placeholder="Gemini に相談"></textarea>
 </div>
 <script>
-  document.querySelectorAll('[role="tab"]').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      document.querySelectorAll('[role="tab"]').forEach((other) => {
-        other.setAttribute('aria-selected', other === tab ? 'true' : 'false');
+  const segments = [...document.querySelectorAll('gem-segmented-button')];
+  segments.forEach((segment) => {
+    segment.querySelector('button').addEventListener('click', () => {
+      segments.forEach((other) => {
+        const on = other === segment;
+        other.classList.toggle('gem-segmented-button-selected', on);
+        other.querySelector('button').setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     });
   });

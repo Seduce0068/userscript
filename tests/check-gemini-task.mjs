@@ -49,7 +49,7 @@ try {
   errors.push('構文エラー: ' + error.message);
 }
 
-for (const needle of ['LABEL_TASK', 'LABEL_CHAT', 'MutationObserver', 'aria-selected']) {
+for (const needle of ['TASK_LABEL', 'CHAT_LABEL', 'MutationObserver', 'aria-pressed', 'gem-segmented-button']) {
   if (!text.includes(needle)) errors.push('必須の実装がありません: ' + needle);
 }
 
