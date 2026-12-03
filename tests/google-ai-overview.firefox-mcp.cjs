@@ -117,6 +117,7 @@ const parseToolText = (msg) => {
       scannerCase: vis('#scanner-case'),
       organic1: vis('#organic-1'),
       organic2: vis('#organic-2'),
+      organic3: vis('#organic-3'),
     };
   }`;
   const raw = await request('tools/call', { name: 'evaluate_script', arguments: { function: check } });
@@ -128,6 +129,7 @@ const parseToolText = (msg) => {
   if (result.scannerCase !== false) errors.push('#scanner-case が表示されている');
   if (result.organic1 !== true) errors.push('#organic-1 が消えている');
   if (result.organic2 !== true) errors.push('#organic-2 が消えている');
+  if (result.organic3 !== true) errors.push('#organic-3 が消えている（過剰に隠している）');
 
   await request('tools/call', { name: 'close_firefox_session', arguments: {} }).catch(() => {});
 
