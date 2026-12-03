@@ -13,7 +13,8 @@
     "test:firefox": "node tests/google-ai-overview.firefox.cjs",
     "test:firefox-mcp": "node tests/google-ai-overview.firefox-mcp.cjs",
     "test:gemini-ui": "node tests/gemini-default-task.ui.cjs",
-    "test:gemini-ui-mcp": "node tests/gemini-default-task.ui-mcp.cjs"
+    "test:gemini-ui-mcp": "node tests/gemini-default-task.ui-mcp.cjs",
+    "test:gemini-live": "node tests/gemini-default-task.live.cjs"
   },
   "devDependencies": {
     "playwright": "1.61.1"
