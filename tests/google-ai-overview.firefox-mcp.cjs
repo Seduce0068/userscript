@@ -114,7 +114,12 @@ const parseToolText = (msg) => {
     return {
       aioBody: vis('#m-x-content'),
       cssBlock: vis('[data-hveid="CAE"]'),
+      aioWrap: vis('#aio-wrap'),
+      aioMore: vis('#aio-more'),
       scannerCase: vis('#scanner-case'),
+      mobileAio: vis('#mobile-aio'),
+      mobileMore: vis('#mobile-more'),
+      navMore: vis('#nav-more'),
       organic1: vis('#organic-1'),
       organic2: vis('#organic-2'),
       organic3: vis('#organic-3'),
@@ -126,7 +131,12 @@ const parseToolText = (msg) => {
   const errors = [];
   if (result.aioBody !== false) errors.push('#m-x-content が表示されている');
   if (result.cssBlock !== false) errors.push('CSS 対象のブロックが表示されている');
+  if (result.aioWrap !== false) errors.push('AI 概要の外枠が表示されている');
+  if (result.aioMore !== false) errors.push('AI 概要の「もっと見る」が表示されている');
   if (result.scannerCase !== false) errors.push('#scanner-case が表示されている');
+  if (result.mobileAio !== false) errors.push('#mobile-aio が表示されている');
+  if (result.mobileMore !== false) errors.push('#mobile-more が表示されている');
+  if (result.navMore !== true) errors.push('#nav-more が消えている（過剰に隠している）');
   if (result.organic1 !== true) errors.push('#organic-1 が消えている');
   if (result.organic2 !== true) errors.push('#organic-2 が消えている');
   if (result.organic3 !== true) errors.push('#organic-3 が消えている（過剰に隠している）');

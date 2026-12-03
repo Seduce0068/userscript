@@ -5,14 +5,16 @@
 <title>AI Overview fixture</title>
 </head>
 <body>
+<nav id="nav"><a href="#" id="nav-more">もっと見る</a></nav>
 <div id="center_col">
   <div id="rso">
-    <!-- CSS で消えるケース（#m-x-content） -->
-    <div data-hveid="CAE">
+    <!-- CSS で消えるケース（#m-x-content と、その外側にある「もっと見る」） -->
+    <div data-hveid="CAE" id="aio-wrap">
       <div id="m-x-content">
         <h2>AI による概要</h2>
         <p>これは AI の概要です。</p>
       </div>
+      <div id="aio-more"><a href="#">もっと見る</a></div>
     </div>
 
     <!-- 通常の検索結果（消えてはいけない） -->
@@ -25,6 +27,14 @@
         <h2>AI による概要</h2>
         <p>id なしの概要。</p>
       </div>
+    </div>
+
+    <!-- モバイル風: 見出しが h2 でなく、本文側の注意書きだけが目印 -->
+    <div class="Gx5Zad" id="mobile-aio">
+      <div class="gqwIMe"><span class="vA9HTb">AI による概要</span></div>
+      <p>モバイルの概要本文。</p>
+      <a href="#" id="mobile-more">さらに表示</a>
+      <div>AI の回答には間違いが含まれている場合があります。</div>
     </div>
 
     <!-- 過剰に隠さないケース: AI 見出しと他の結果が同じ data-hveid 配下 -->
