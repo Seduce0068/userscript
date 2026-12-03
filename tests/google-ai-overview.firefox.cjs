@@ -33,6 +33,7 @@ const visible = async (page, selector) => {
   // 通常結果は残る
   if (!(await visible(page, '#organic-1'))) errors.push('#organic-1 が消えている');
   if (!(await visible(page, '#organic-2'))) errors.push('#organic-2 が消えている');
+  if (!(await visible(page, '#organic-3'))) errors.push('#organic-3 が消えている（過剰に隠している）');
 
   await browser.close();
 
