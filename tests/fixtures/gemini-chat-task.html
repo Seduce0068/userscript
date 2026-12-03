@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Gemini Chat/Task fixture</title>
+</head>
+<body>
+<div id="composer">
+  <div role="tablist" id="modes">
+    <button role="tab" aria-selected="true" id="chat">Chat</button>
+    <button role="tab" aria-selected="false" id="task">Task</button>
+  </div>
+  <textarea placeholder="Gemini に相談"></textarea>
+</div>
+<script>
+  document.querySelectorAll('[role="tab"]').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('[role="tab"]').forEach((other) => {
+        other.setAttribute('aria-selected', other === tab ? 'true' : 'false');
+      });
+    });
+  });
+</script>
+</body>
+</html>
