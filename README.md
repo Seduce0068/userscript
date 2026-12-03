@@ -39,6 +39,7 @@ https://raw.githubusercontent.com/Seduce0068/userscript/master/twitterTool.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/x-video-swipe-blocker.user.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/youtube-shorts-blocker.user.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/nicovideo-shorts-blocker.user.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/gemini-default-task.user.js
 ```
 
 `openFilter.js` は GitHub ではなく Gist で配布されているため、
