@@ -1,0 +1,48 @@
+// Google AI Overview hider を Firefox（Playwright）で検証する。
+// 実サイトではなくローカル fixture を使い、CSS とスキャナの両方を確認する。
+const fs = require('node:fs');
+const path = require('node:path');
+const { firefox } = require('playwright');
+
+const root = path.resolve(__dirname, '..');
+const script = fs.readFileSync(path.join(root, 'google-hide-ai-overview.user.js'), 'utf8');
+const fixture = path.join(root, 'tests/fixtures/google-ai-overview.html');
+
+const visible = async (page, selector) => {
+  const el = await page.$(selector);
+  if (!el) return false;
+  return el.isVisible();
+};
+
+(async () => {
+  const browser = await firefox.launch({ headless: true });
+  const page = await browser.newPage();
+  await page.goto('file://' + fixture);
+  await page.addScriptTag({ content: script });
+  await page.waitForTimeout(300);
+
+  const errors = [];
+
+  // CSS 経由
+  if (await visible(page, '#m-x-content')) errors.push('#m-x-content が表示されている');
+  if (await visible(page, '[data-hveid="CAE"]')) errors.push('CSS 対象のブロックが表示されている');
+
+  // スキャナ経由
+  if (await visible(page, '#scanner-case')) errors.push('#scanner-case が表示されている');
+
+  // 通常結果は残る
+  if (!(await visible(page, '#organic-1'))) errors.push('#organic-1 が消えている');
+  if (!(await visible(page, '#organic-2'))) errors.push('#organic-2 が消えている');
+
+  await browser.close();
+
+  if (errors.length) {
+    console.error('google-ai-overview firefox: FAIL');
+    for (const e of errors) console.error(' - ' + e);
+    process.exit(1);
+  }
+  console.log('google-ai-overview firefox: OK');
+})().catch((error) => {
+  console.error('google-ai-overview firefox: ERROR', error.message);
+  process.exit(1);
+});

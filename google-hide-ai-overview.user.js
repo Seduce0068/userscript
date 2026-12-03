@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Google: hide AI Overview
 // @namespace    https://github.com/Seduce0068
-// @version      0.1.0
+// @version      0.1.1
 // @description  Google 検索結果の「AI による概要」ブロックを非表示にする。CSS と DOM スキャナの二段構え。
 // @author       Seduce0068 + opencode
 // @match        *://www.google.com/search*
@@ -52,7 +52,7 @@
 
   const AI_OVERVIEW_PATTERNS = [
     /^\s*ai\s+overview\b/i,
-    /^\s*ai\s*(?:による)?\s*概要/,
+    /^\s*ai\s*(?:による)?\s*概要/i,
     /^\s*ai[-\s]?alap/i,
     /^\s*ki[-\s]?übersicht/i,
     /\baperçu\s+ia\b/i,
