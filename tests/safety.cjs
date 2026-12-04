@@ -12,11 +12,12 @@ const results = [];
 
 function check(name, condition, detail) {
   const ok = Boolean(condition);
-  results.push({ name, ok, detail: detail === undefined ? '' : String(detail) });
+  results.push({ name, ok, info: false, detail: detail === undefined ? '' : String(detail) });
   console.log((ok ? 'PASS' : 'FAIL') + ' | ' + name + (detail === undefined ? '' : ' | ' + detail));
 }
 function info(name, detail) {
-  results.push({ name, ok: true, detail: String(detail) });
+  // 参考情報は判定に数えない（PASS 件数を水増ししない）
+  results.push({ name, ok: true, info: true, detail: String(detail) });
   console.log('INFO | ' + name + ' | ' + detail);
 }
 
@@ -164,7 +165,9 @@ async function openScenario(browser, route, seed, options) {
     });
   }
   await page.goto('http://' + HOST + '/' + route, { waitUntil: 'load' });
-  await page.waitForTimeout(opts.wait || 250);
+  // ユーザースクリプト初期化（メニュー登録）を条件待ちする。
+  // 同期の完了を待つ必要があるシナリオは、呼び出し側で状態を待つ。
+  await page.waitForFunction(() => Boolean(window.__ofMenu), null, { timeout: 8000 });
   return { context, page, dialogs, pageErrors };
 }
 
@@ -173,6 +176,47 @@ async function waitForUi(page) {
     const hosts = Array.from(document.querySelectorAll('#open-filter-root'));
     return hosts.some((host) => host.shadowRoot && host.shadowRoot.querySelector('#uf-trigger'));
   }, null, { timeout: 15000 });
+}
+
+async function nextFrame(page) {
+  // 固定 sleep の代わりに描画フレームの完了を待つ。
+  await page.evaluate(() => new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+}
+
+async function waitForSyncStatus(page, needle, timeout) {
+  await page.waitForFunction((text) => {
+    const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
+    const status = host && host.shadowRoot.querySelector('#uf-sync-status');
+    return Boolean(status && status.textContent.includes(text));
+  }, needle, { timeout: timeout || 15000 });
+}
+
+async function waitForStore(page, predicate, timeout) {
+  // 保存済み状態を条件待ちする。待機間隔は描画フレームに合わせる。
+  const deadline = Date.now() + (timeout || 8000);
+  for (;;) {
+    const stored = await readStore(page);
+    if (predicate(stored)) return stored;
+    if (Date.now() > deadline) {
+      throw new Error('store condition timeout: ' + JSON.stringify(stored && stored.state));
+    }
+    await nextFrame(page);
+  }
+}
+
+async function waitForConfirm(page, timeout) {
+  await page.waitForFunction(() => {
+    const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
+    if (!host) return false;
+    const confirm = host.shadowRoot.querySelector('#uf-confirm');
+    return Boolean(confirm && !confirm.hidden);
+  }, null, { timeout: timeout || 5000 });
+}
+
+async function waitForPickerClosed(page, timeout) {
+  await page.waitForFunction(() => !document.getElementById('open-filter-picker'), null, { timeout: timeout || 5000 });
 }
 
 async function clickShadow(page, selector) {
@@ -187,7 +231,7 @@ async function clickShadow(page, selector) {
   }, selector);
   if (!point) throw new Error('shadow element not found: ' + selector);
   await page.mouse.click(point.x, point.y);
-  await page.waitForTimeout(200);
+  await nextFrame(page);
 }
 
 async function confirmVisible(page) {
@@ -200,22 +244,12 @@ async function confirmVisible(page) {
 }
 
 async function acceptConfirm(page) {
-  await page.waitForFunction(() => {
-    const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
-    if (!host) return false;
-    const confirm = host.shadowRoot.querySelector('#uf-confirm');
-    return Boolean(confirm && !confirm.hidden);
-  }, null, { timeout: 5000 });
+  await waitForConfirm(page);
   await clickShadow(page, '#uf-confirm-ok');
 }
 
 async function cancelConfirm(page) {
-  await page.waitForFunction(() => {
-    const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
-    if (!host) return false;
-    const confirm = host.shadowRoot.querySelector('#uf-confirm');
-    return Boolean(confirm && !confirm.hidden);
-  }, null, { timeout: 5000 });
+  await waitForConfirm(page);
   await clickShadow(page, '#uf-confirm-cancel');
 }
 
@@ -232,7 +266,11 @@ async function readStore(page) {
 
 async function openPanel(page) {
   await page.evaluate(() => window.__ofMenu['Open Filter 設定を開く']());
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => {
+    const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
+    const overlay = host && host.shadowRoot.querySelector('#uf-overlay');
+    return Boolean(overlay && !overlay.hidden);
+  }, null, { timeout: 5000 });
 }
 
 async function runChromium(browser) {
@@ -304,8 +342,9 @@ async function runChromium(browser) {
     await clickShadow(scenario.page, '.uf-tab[data-tab="data"]');
     const filePath = path.join(os.tmpdir(), 'safety-site-export.json');
     fs.writeFileSync(filePath, JSON.stringify({ version: 3, host: HOST, profile: { enabled: true, rules: [rule('.ad', 'r_site')] } }));
+    const dialogPromise = scenario.page.waitForEvent('dialog', { timeout: 5000 });
     await scenario.page.setInputFiles('#uf-file-all', filePath);
-    await scenario.page.waitForTimeout(500);
+    await dialogPromise;
     const stored = await readStore(scenario.page);
     const alertText = scenario.dialogs.map((d) => d.message).join(' | ');
     info('インポート拒否: ダイアログとサイト数', JSON.stringify({ dialogs: scenario.dialogs, sites: Object.keys(stored.state.sites).length }));
@@ -330,8 +369,9 @@ async function runChromium(browser) {
     fs.writeFileSync(filePath, JSON.stringify(imported));
     await scenario.page.setInputFiles('#uf-file-all', filePath);
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(700);
-    const stored = await readStore(scenario.page);
+    const stored = await waitForStore(scenario.page, (s) => Boolean(
+      s.state && s.state.sites[HOST] && s.state.sites[HOST].rules.some((r) => r.id === 'r_imported')
+    ), 8000);
     const profile = stored.state.sites[HOST];
     info('インポート: 同期設定とバックアップ', JSON.stringify({ sync: stored.state.sync, rules: profile.rules.map((r) => r.id), backupReason: stored.backup && stored.backup.reason }));
     check('インポート: ローカルの同期設定を保持する', stored.state.sync.provider === 'gist' && stored.state.sync.gistId === 'local-gist-id' && stored.state.sync.enabled === false, JSON.stringify(stored.state.sync));
@@ -339,8 +379,9 @@ async function runChromium(browser) {
 
     await scenario.page.evaluate(() => { void window.__ofMenu['直前のバックアップから復元'](); });
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(500);
-    const restored = await readStore(scenario.page);
+    const restored = await waitForStore(scenario.page, (s) => Boolean(
+      s.state && s.state.sites[HOST] && s.state.sites[HOST].rules.some((r) => r.id === 'r_keep')
+    ), 8000);
     check('復元: バックアップから直前状態へ戻せる', restored.state.sites[HOST].rules[0].id === 'r_keep', JSON.stringify(restored.state.sites[HOST].rules.map((r) => r.id)));
     await scenario.context.close();
   }
@@ -348,7 +389,9 @@ async function runChromium(browser) {
   // 6) 同期の安全対策（空リモート・不正スキーマ・remove適用とバックアップ）
   {
     const sync = { enabled: true, provider: 'gas', gasUrl: 'https://script.google.com/macros/s/safety/exec', autoUpload: false, autoDownload: true, dirty: false, lastSyncAt: '' };
-    const scenario = await openScenario(browser, 'plain', seedState([rule('.ad', 'r_keep')], { sync }), { store: { open_filter_state_v3: JSON.stringify(seedState([rule('.ad', 'r_keep')], { sync })), open_filter_gas_key: 'GAS_KEY' }, wait: 2600, routeGas: REMOTE_EMPTY() });
+    const scenario = await openScenario(browser, 'plain', seedState([rule('.ad', 'r_keep')], { sync }), { store: { open_filter_state_v3: JSON.stringify(seedState([rule('.ad', 'r_keep')], { sync })), open_filter_gas_key: 'GAS_KEY' }, routeGas: REMOTE_EMPTY() });
+    await waitForUi(scenario.page);
+    await waitForSyncStatus(scenario.page, '空のリモート設定をスキップしました');
     const stored = await readStore(scenario.page);
     info('空リモート: 適用後の状態', JSON.stringify({ sites: Object.keys(stored.state.sites).length, rules: stored.state.sites[HOST].rules.map((r) => r.id) }));
     check('同期: 空のリモート設定でローカルを消さない', stored.state.sites[HOST].rules.length === 1 && stored.state.sites[HOST].rules[0].id === 'r_keep', JSON.stringify(stored.state.sites[HOST].rules));
@@ -356,14 +399,18 @@ async function runChromium(browser) {
   }
   {
     const sync = { enabled: true, provider: 'gas', gasUrl: 'https://script.google.com/macros/s/safety/exec', autoUpload: false, autoDownload: true, dirty: false, lastSyncAt: '' };
-    const scenario = await openScenario(browser, 'plain', seedState([rule('.ad', 'r_keep')], { sync }), { store: { open_filter_state_v3: JSON.stringify(seedState([rule('.ad', 'r_keep')], { sync })), open_filter_gas_key: 'GAS_KEY' }, wait: 2600, routeGas: { foo: 1 } });
+    const scenario = await openScenario(browser, 'plain', seedState([rule('.ad', 'r_keep')], { sync }), { store: { open_filter_state_v3: JSON.stringify(seedState([rule('.ad', 'r_keep')], { sync })), open_filter_gas_key: 'GAS_KEY' }, routeGas: { foo: 1 } });
+    await waitForUi(scenario.page);
+    await waitForSyncStatus(scenario.page, '自動ダウンロード失敗');
     const stored = await readStore(scenario.page);
     check('同期: sites のない不正ペイロードを拒否する', stored.state.sites[HOST].rules.length === 1, JSON.stringify(stored.state.sites[HOST].rules));
     await scenario.context.close();
   }
   {
     const sync = { enabled: true, provider: 'gas', gasUrl: 'https://script.google.com/macros/s/safety/exec', autoUpload: false, autoDownload: true, dirty: false, lastSyncAt: '' };
-    const scenario = await openScenario(browser, 'plain', seedState([rule('.ad', 'r_keep')], { sync }), { store: { open_filter_state_v3: JSON.stringify(seedState([rule('.ad', 'r_keep')], { sync })), open_filter_gas_key: 'GAS_KEY' }, wait: 2600, routeGas: REMOTE_REMOVE() });
+    const scenario = await openScenario(browser, 'plain', seedState([rule('.ad', 'r_keep')], { sync }), { store: { open_filter_state_v3: JSON.stringify(seedState([rule('.ad', 'r_keep')], { sync })), open_filter_gas_key: 'GAS_KEY' }, routeGas: REMOTE_REMOVE() });
+    await waitForUi(scenario.page);
+    await waitForSyncStatus(scenario.page, '自動適用をスキップ');
     const removed = await scenario.page.evaluate(() => !document.getElementById('ad1'));
     const stored = await readStore(scenario.page);
     info('同期 remove: 自動同期の扱い', JSON.stringify({ removed, backupReason: stored.backup && stored.backup.reason }));
@@ -385,9 +432,10 @@ async function runChromium(browser) {
     const scenario = await openScenario(browser, 'plain', seed, {
       store: { open_filter_state_v3: JSON.stringify(seed), open_filter_gas_key: 'GAS_KEY' },
       routeGas: remotePayload,
-      gasRequests,
-      wait: 2600
+      gasRequests
     });
+    await waitForUi(scenario.page);
+    await waitForSyncStatus(scenario.page, '起動時にリモート設定を適用しました');
     const stored = await readStore(scenario.page);
     const first = gasRequests[0] || {};
     info('GAS POST: 取得リクエスト', JSON.stringify({ method: first.method, url: first.url, body: first.body }));
@@ -408,9 +456,10 @@ async function runChromium(browser) {
     const seed = seedState([rule('.ad', 'r_local')], { sync, hideTrigger: true });
     const scenario = await openScenario(browser, 'plain', seed, {
       store: { open_filter_state_v3: JSON.stringify(seed), open_filter_gas_key: 'GAS_KEY' },
-      routeGas: remotePayload,
-      wait: 2600
+      routeGas: remotePayload
     });
+    await waitForUi(scenario.page);
+    await waitForSyncStatus(scenario.page, '起動時にリモート設定を適用しました');
     const stored = await readStore(scenario.page);
     const triggerHidden = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
@@ -473,7 +522,10 @@ async function runChromium(browser) {
     await openPanel(scenario.page);
     await clickShadow(scenario.page, '#uf-add');
     await clickShadow(scenario.page, '#uf-pick-target');
-    await scenario.page.waitForTimeout(500);
+    await scenario.page.waitForFunction(() => {
+      const host = document.getElementById('open-filter-picker');
+      return Boolean(host && getComputedStyle(host).display !== 'none');
+    }, null, { timeout: 5000 });
     const picker = await scenario.page.evaluate(() => {
       const host = document.getElementById('open-filter-picker');
       return host ? { display: getComputedStyle(host).display, className: host.className } : { exists: false };
@@ -496,14 +548,14 @@ async function runChromium(browser) {
       const box = await scenario.page.locator('#title1').boundingBox();
       if (!box) throw new Error('#title1 not found');
       await scenario.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await scenario.page.waitForTimeout(150);
+      await nextFrame(scenario.page);
     };
 
     await clickShadow(scenario.page, '#uf-add');
     await clickShadow(scenario.page, '#uf-pick-target-parent');
     await hoverTitle();
     await scenario.page.keyboard.press('Enter');
-    await scenario.page.waitForTimeout(300);
+    await waitForPickerClosed(scenario.page);
     const parentButton = await readSelector();
     info('ピッカー: 親を選択ボタン', parentButton);
     check('ピッカー: 「親を選択」で親要素のセレクタが入る', parentButton === '#card1', parentButton);
@@ -513,7 +565,7 @@ async function runChromium(browser) {
     await scenario.page.keyboard.down('Shift');
     await scenario.page.keyboard.press('Enter');
     await scenario.page.keyboard.up('Shift');
-    await scenario.page.waitForTimeout(300);
+    await waitForPickerClosed(scenario.page);
     const shiftParent = await readSelector();
     info('ピッカー: Shift+Enter', shiftParent);
     check('ピッカー: Shift+Enter で一段上の親を選択できる', shiftParent === '#card1', shiftParent);
@@ -521,7 +573,7 @@ async function runChromium(browser) {
     await clickShadow(scenario.page, '#uf-pick-target');
     await hoverTitle();
     await scenario.page.keyboard.press('Enter');
-    await scenario.page.waitForTimeout(300);
+    await waitForPickerClosed(scenario.page);
     const normal = await readSelector();
     info('ピッカー: 通常選択', normal);
     check('ピッカー: 通常選択は要素自身のセレクタを入れる（回帰）', normal === '#title1', normal);
@@ -531,7 +583,7 @@ async function runChromium(browser) {
 
   // 9) Trusted Types: UIは作れないがフィルタとメニューは動く
   {
-    const scenario = await openScenario(browser, 'tt', seedState([rule('.ad', 'r_tt')]), { wait: 900 });
+    const scenario = await openScenario(browser, 'tt', seedState([rule('.ad', 'r_tt')]));
     const state = await scenario.page.evaluate(() => ({
       hasUi: Array.from(document.querySelectorAll('#open-filter-root')).some((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger')),
       adDisplay: getComputedStyle(document.getElementById('ad1')).display,
@@ -546,12 +598,11 @@ async function runChromium(browser) {
     const backupState = seedState([rule('.ad', 'r_backup')]);
     const backup = JSON.stringify({ at: '2026-01-01T00:00:00.000Z', reason: 'テスト', state: backupState });
     const scenario = await openScenario(browser, 'tt', current, {
-      store: { open_filter_state_v3: JSON.stringify(current), open_filter_backup_latest: backup },
-      wait: 900
+      store: { open_filter_state_v3: JSON.stringify(current), open_filter_backup_latest: backup }
     });
     await scenario.page.evaluate(() => { window.confirm = () => true; window.alert = () => {}; });
-    await scenario.page.evaluate(() => { void window.__ofMenu['直前のバックアップから復元'](); });
-    await scenario.page.waitForTimeout(500);
+    // UI が無い環境では confirmAction が即座に false を返すため、完了を待てる
+    await scenario.page.evaluate(() => window.__ofMenu['直前のバックアップから復元']());
     const stored = await readStore(scenario.page);
     const rules = stored.state.sites[HOST].rules.map((r) => r.id);
     info('confirm: UIなし環境での復元試行', JSON.stringify(rules));
@@ -567,14 +618,13 @@ async function runChromium(browser) {
     await clickShadow(scenario.page, '.uf-tab[data-tab="site"]');
     await scenario.page.evaluate(() => { window.confirm = () => true; window.alert = () => {}; });
     await clickShadow(scenario.page, '#uf-site-delete');
-    await scenario.page.waitForTimeout(200);
+    await waitForConfirm(scenario.page);
     const visible = await confirmVisible(scenario.page);
     await cancelConfirm(scenario.page);
     const afterCancel = await readStore(scenario.page);
     await clickShadow(scenario.page, '#uf-site-delete');
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(300);
-    const afterAccept = await readStore(scenario.page);
+    const afterAccept = await waitForStore(scenario.page, (s) => Boolean(s.state && !s.state.sites[HOST]), 8000);
     check('confirm: ページが window.confirm を上書きしても独自ダイアログで確認する', visible === true && Boolean(afterCancel.state.sites[HOST]) && !afterAccept.state.sites[HOST], JSON.stringify({ visible, afterCancel: Boolean(afterCancel.state.sites[HOST]), afterAccept: Boolean(afterAccept.state.sites[HOST]) }));
     await scenario.context.close();
   }
@@ -647,7 +697,11 @@ async function runChromium(browser) {
       host.shadowRoot.querySelector('.uf-tab[data-tab="rules"]').focus();
     });
     await scenario.page.keyboard.press('ArrowRight');
-    await scenario.page.waitForTimeout(200);
+    await scenario.page.waitForFunction(() => {
+      const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
+      const root = host && host.shadowRoot;
+      return Boolean(root && root.querySelector('.uf-tab[data-tab="site"]').getAttribute('aria-selected') === 'true');
+    }, null, { timeout: 5000 });
     const tabState = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
       const root = host.shadowRoot;
@@ -666,7 +720,7 @@ async function runChromium(browser) {
     await scenario.page.keyboard.press('ArrowRight');
     await scenario.page.keyboard.press('ArrowDown');
     await scenario.page.keyboard.press('Enter');
-    await scenario.page.waitForTimeout(400);
+    await waitForPickerClosed(scenario.page);
     const pickerResult = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
       return {
@@ -683,7 +737,9 @@ async function runChromium(browser) {
   // 11) 破壊的ルールを含むリモート設定の自動適用スキップと手動確認
   {
     const sync = { enabled: true, provider: 'gas', gasUrl: 'https://script.google.com/macros/s/safety/exec', autoUpload: false, autoDownload: true, dirty: false, lastSyncAt: '' };
-    const scenario = await openScenario(browser, 'plain', seedState([rule('.ad', 'r_keep')], { sync }), { store: { open_filter_state_v3: JSON.stringify(seedState([rule('.ad', 'r_keep')], { sync })), open_filter_gas_key: 'GAS_KEY' }, wait: 2600, routeGas: REMOTE_REMOVE() });
+    const scenario = await openScenario(browser, 'plain', seedState([rule('.ad', 'r_keep')], { sync }), { store: { open_filter_state_v3: JSON.stringify(seedState([rule('.ad', 'r_keep')], { sync })), open_filter_gas_key: 'GAS_KEY' }, routeGas: REMOTE_REMOVE() });
+    await waitForUi(scenario.page);
+    await waitForSyncStatus(scenario.page, '自動適用をスキップ');
     const afterAuto = await scenario.page.evaluate(() => ({
       adPresent: Boolean(document.getElementById('ad1')),
       status: (() => {
@@ -704,7 +760,7 @@ async function runChromium(browser) {
     const adAfterCancel = await scenario.page.evaluate(() => Boolean(document.getElementById('ad1')));
     await clickShadow(scenario.page, '#uf-sync-download');
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(600);
+    await scenario.page.waitForFunction(() => !document.getElementById('ad1'), null, { timeout: 8000 });
     const adAfterAccept = await scenario.page.evaluate(() => Boolean(document.getElementById('ad1')));
     const storedAfter = await readStore(scenario.page);
     info('破壊的リモート: 手動確認の結果', JSON.stringify({ visible, adAfterCancel, adAfterAccept, backupReason: storedAfter.backup && storedAfter.backup.reason }));
@@ -734,7 +790,10 @@ async function runChromium(browser) {
   {
     const scenario = await openScenario(browser, 'burst', seedState([rule('.late', 'r_late')]));
     await waitForUi(scenario.page);
-    await scenario.page.waitForTimeout(1800);
+    await scenario.page.waitForFunction(() => {
+      const items = Array.from(document.querySelectorAll('.late'));
+      return items.length === 2500 && items.every((el) => getComputedStyle(el).display === 'none');
+    }, null, { timeout: 10000 });
     const hidden = await scenario.page.evaluate(() => Array.from(document.querySelectorAll('.late')).filter((el) => getComputedStyle(el).display === 'none').length);
     info('上限フォールバック: 2500件の一括追加で非表示になった件数', String(hidden));
     check('適用エンジン: MutationObserver上限を超えても全体再適用で取りこぼさない', hidden === 2500, 'hidden=' + hidden);
@@ -753,13 +812,13 @@ async function runChromium(browser) {
     await waitForUi(scenario.page);
     const initial = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('card1')).display);
     await scenario.page.evaluate(() => { document.getElementById('title1').textContent = '記事'; });
-    await scenario.page.waitForTimeout(4000);
+    await scenario.page.waitForFunction(() => getComputedStyle(document.getElementById('card1')).display !== 'none', null, { timeout: 10000 });
     const afterTextReplace = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('card1')).display);
     await scenario.page.evaluate(() => { document.getElementById('title1').firstChild.data = '広告'; });
-    await scenario.page.waitForTimeout(4000);
+    await scenario.page.waitForFunction(() => getComputedStyle(document.getElementById('card1')).display === 'none', null, { timeout: 10000 });
     const afterCharData = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('card1')).display);
     await scenario.page.evaluate(() => { document.getElementById('title1').firstChild.data = '記事'; });
-    await scenario.page.waitForTimeout(4000);
+    await scenario.page.waitForFunction(() => getComputedStyle(document.getElementById('card1')).display !== 'none', null, { timeout: 10000 });
     const afterCharData2 = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('card1')).display);
     info('動的テキスト: 初期/置換後/文字データ変更後', JSON.stringify({ initial, afterTextReplace, afterCharData, afterCharData2 }));
     check('動的追従: テキスト置換で非表示が解除される', initial === 'none' && afterTextReplace !== 'none', JSON.stringify({ initial, afterTextReplace }));
@@ -778,10 +837,10 @@ async function runChromium(browser) {
     await waitForUi(scenario.page);
     const initial = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('card1')).display);
     await scenario.page.evaluate(() => { document.getElementById('card1').setAttribute('data-tag', 'article'); });
-    await scenario.page.waitForTimeout(4000);
+    await scenario.page.waitForFunction(() => getComputedStyle(document.getElementById('card1')).display !== 'none', null, { timeout: 10000 });
     const afterAttr = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('card1')).display);
     await scenario.page.evaluate(() => { document.getElementById('card1').setAttribute('data-tag', 'ad'); });
-    await scenario.page.waitForTimeout(4000);
+    await scenario.page.waitForFunction(() => getComputedStyle(document.getElementById('card1')).display === 'none', null, { timeout: 10000 });
     const afterAttr2 = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('card1')).display);
     info('動的属性: 初期/属性変更後', JSON.stringify({ initial, afterAttr, afterAttr2 }));
     check('動的追従: 属性変更で非表示が解除される', initial === 'none' && afterAttr !== 'none', JSON.stringify({ initial, afterAttr }));
@@ -793,10 +852,14 @@ async function runChromium(browser) {
     await waitForUi(scenario.page);
     const initial = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('target')).display);
     await scenario.page.evaluate(() => { document.getElementById('target').classList.add('ad'); });
-    await scenario.page.waitForTimeout(4000);
+    await scenario.page.waitForFunction(() => getComputedStyle(document.getElementById('target')).display === 'none', null, { timeout: 10000 });
     const afterAdd = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('target')).display);
+    // スクリプト自身の class 変更は 1500ms だけ動的追従の対象外になる。
+    // その窓を過ぎてから class を外し、通常操作と同じ条件で解除を検証する。
+    const hiddenAt = await scenario.page.evaluate(() => Date.now());
+    await scenario.page.waitForFunction((at) => Date.now() - at >= 1600, hiddenAt, { timeout: 5000 });
     await scenario.page.evaluate(() => { document.getElementById('target').classList.remove('ad'); });
-    await scenario.page.waitForTimeout(4000);
+    await scenario.page.waitForFunction(() => getComputedStyle(document.getElementById('target')).display !== 'none', null, { timeout: 10000 });
     const afterRemove = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('target')).display);
     info('動的クラス: 初期/追加後/削除後', JSON.stringify({ initial, afterAdd, afterRemove }));
     check('動的追従: クラス変更でhideが適用・解除される', initial !== 'none' && afterAdd === 'none' && afterRemove !== 'none', JSON.stringify({ initial, afterAdd, afterRemove }));
@@ -810,12 +873,14 @@ async function runChromium(browser) {
     await openPanel(scenario.page);
     await clickShadow(scenario.page, '#uf-rule-list .uf-rule-actions .uf-btn-danger');
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(400);
-    const afterDelete = await readStore(scenario.page);
+    const afterDelete = await waitForStore(scenario.page, (s) => Boolean(
+      s.state && s.state.sites[HOST] && s.state.sites[HOST].rules.length === 0
+    ), 8000);
     await scenario.page.evaluate(() => { void window.__ofMenu['直前のバックアップから復元'](); });
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(500);
-    const afterRestore = await readStore(scenario.page);
+    const afterRestore = await waitForStore(scenario.page, (s) => Boolean(
+      s.state && s.state.sites[HOST] && s.state.sites[HOST].rules.some((r) => r.id === 'r_del')
+    ), 8000);
     info('ルール削除: バックアップと復元', JSON.stringify({ afterDeleteRules: afterDelete.state.sites[HOST].rules.length, reason: afterDelete.backup && afterDelete.backup.reason, restored: afterRestore.state.sites[HOST].rules.map((r) => r.id) }));
     check('削除: ルール削除前の状態がバックアップされ、復元できる', afterDelete.state.sites[HOST].rules.length === 0 && afterDelete.backup && afterDelete.backup.reason === 'ルール削除' && afterRestore.state.sites[HOST].rules.some((r) => r.id === 'r_del'), JSON.stringify({ reason: afterDelete.backup && afterDelete.backup.reason, restored: afterRestore.state.sites[HOST].rules.map((r) => r.id) }));
     await scenario.context.close();
@@ -827,12 +892,10 @@ async function runChromium(browser) {
     await clickShadow(scenario.page, '.uf-tab[data-tab="site"]');
     await clickShadow(scenario.page, '#uf-site-delete');
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(400);
-    const afterDelete = await readStore(scenario.page);
+    const afterDelete = await waitForStore(scenario.page, (s) => Boolean(s.state && !s.state.sites[HOST]), 8000);
     await scenario.page.evaluate(() => { void window.__ofMenu['直前のバックアップから復元'](); });
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(500);
-    const afterRestore = await readStore(scenario.page);
+    const afterRestore = await waitForStore(scenario.page, (s) => Boolean(s.state && s.state.sites[HOST]), 8000);
     info('サイト削除: バックアップと復元', JSON.stringify({ siteExists: Boolean(afterDelete.state.sites[HOST]), reason: afterDelete.backup && afterDelete.backup.reason, restored: Boolean(afterRestore.state.sites[HOST]) }));
     check('削除: サイト削除前の状態がバックアップされ、復元できる', !afterDelete.state.sites[HOST] && afterDelete.backup && afterDelete.backup.reason === 'サイト削除' && Boolean(afterRestore.state.sites[HOST]), JSON.stringify({ reason: afterDelete.backup && afterDelete.backup.reason }));
     await scenario.context.close();
@@ -867,7 +930,11 @@ async function runChromium(browser) {
       return host.shadowRoot.querySelector('#uf-site-protected').checked;
     });
     await clickShadow(scenario.page, '#uf-site-protected');
-    await scenario.page.waitForTimeout(500);
+    await scenario.page.waitForFunction(() => {
+      const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
+      return getComputedStyle(document.getElementById('ad1')).display === 'none' &&
+        host && host.shadowRoot.querySelector('#uf-trigger').hidden === false;
+    }, null, { timeout: 8000 });
     const afterUnprotect = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
       return {
@@ -880,7 +947,11 @@ async function runChromium(browser) {
     check('保護: チェック解除でフィルタが再開し、歯車が戻る', checkbox === true && afterUnprotect.adDisplay === 'none' && afterUnprotect.triggerHidden === false && stored.state.ui.protectedSites.length === 0, JSON.stringify({ checkbox, afterUnprotect, protectedSites: stored.state.ui.protectedSites }));
 
     await scenario.page.evaluate(() => { window.__ofMenu['このサイトの保護を切り替える'](); });
-    await scenario.page.waitForTimeout(400);
+    await scenario.page.waitForFunction(() => {
+      const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
+      return getComputedStyle(document.getElementById('ad1')).display !== 'none' &&
+        host && host.shadowRoot.querySelector('#uf-trigger').hidden === true;
+    }, null, { timeout: 8000 });
     const protectedAgain = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
       return {
@@ -889,18 +960,23 @@ async function runChromium(browser) {
       };
     });
     await scenario.page.evaluate(() => { window.__ofMenu['このサイトの保護を切り替える'](); });
-    await scenario.page.waitForTimeout(400);
+    await scenario.page.waitForFunction(() => getComputedStyle(document.getElementById('ad1')).display === 'none', null, { timeout: 8000 });
     const unprotectedAgain = await scenario.page.evaluate(() => getComputedStyle(document.getElementById('ad1')).display);
     info('保護サイト: メニュー切替', JSON.stringify({ protectedAgain, unprotectedAgain }));
     check('保護: メニューコマンドで保護/解除できる', protectedAgain.adDisplay !== 'none' && protectedAgain.triggerHidden === true && unprotectedAgain === 'none', JSON.stringify({ protectedAgain, unprotectedAgain }));
 
     // 保護中の新規ルール作成を拒否
     await scenario.page.evaluate(() => { window.__ofMenu['このサイトの保護を切り替える'](); });
-    await scenario.page.waitForTimeout(400);
+    await scenario.page.waitForFunction(() => {
+      const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
+      return getComputedStyle(document.getElementById('ad1')).display !== 'none' &&
+        host && host.shadowRoot.querySelector('#uf-trigger').hidden === true;
+    }, null, { timeout: 8000 });
     await openPanel(scenario.page);
     await clickShadow(scenario.page, '.uf-tab[data-tab="rules"]');
+    const dialogPromise = scenario.page.waitForEvent('dialog', { timeout: 5000 });
     await clickShadow(scenario.page, '#uf-add');
-    await scenario.page.waitForTimeout(300);
+    await dialogPromise;
     const formOpen = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
       return !host.shadowRoot.querySelector('#uf-form-wrap').hidden;
@@ -941,8 +1017,9 @@ async function runChromium(browser) {
     fs.writeFileSync(filePath, JSON.stringify(imported));
     await scenario.page.setInputFiles('#uf-file-all', filePath);
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(700);
-    const stored = await readStore(scenario.page);
+    const stored = await waitForStore(scenario.page, (s) => Boolean(
+      s.state && s.state.sites[HOST] && s.state.sites[HOST].rules.some((r) => r.id === 'r_imported_prot')
+    ), 8000);
     info('保護サイト: インポート後の一覧', JSON.stringify(stored.state.ui.protectedSites));
     check('保護: インポートで保護サイト一覧を上書きしない', stored.state.ui.protectedSites.length === 1 && stored.state.ui.protectedSites[0] === HOST, JSON.stringify(stored.state.ui.protectedSites));
     await scenario.context.close();
@@ -959,23 +1036,24 @@ async function runChromium(browser) {
     const sync = { enabled: true, provider: 'gas', gasUrl: 'https://script.google.com/macros/s/safety/exec', autoUpload: true, autoDownload: false, dirty: false, lastSyncAt: '2026-01-01T00:00:00.000Z' };
     const seed = seedState([rule('.ad', 'r_conflict')], { sync });
     const gasRequests = [];
+    const isFetch = (entry) => String(entry.body || '').includes('"action":"fetch"');
     const scenario = await openScenario(browser, 'plain', seed, {
       store: { open_filter_state_v3: JSON.stringify(seed), open_filter_gas_key: 'GAS_KEY' },
-      routeGas: (method) => method === 'GET' ? remotePayload : { ok: true },
-      gasRequests,
-      wait: 400
+      // GAS は取得もアップロードも POST。取得は本文の action で判別する。
+      routeGas: (method, request) => (request.postData() || '').includes('"action":"fetch"') ? remotePayload : { ok: true },
+      gasRequests
     });
     await waitForUi(scenario.page);
     await openPanel(scenario.page);
     await clickShadow(scenario.page, '#uf-global');
-    await scenario.page.waitForTimeout(6500);
+    await waitForSyncStatus(scenario.page, '同期競合', 20000);
     const stored = await readStore(scenario.page);
     const status = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
       return host ? host.shadowRoot.querySelector('#uf-sync-status').textContent : '';
     });
-    info('同期競合: 自動アップロードの結果', JSON.stringify({ methods: gasRequests.map((r) => r.method), status, dirty: stored.state.sync.dirty }));
-    check('同期競合: 自動アップロードはリモートの新しい変更を検出して中止する', gasRequests.some((r) => r.method === 'GET') && !gasRequests.some((r) => r.method === 'POST') && status.includes('同期競合') && stored.state.sync.dirty === true, JSON.stringify({ methods: gasRequests.map((r) => r.method), status, dirty: stored.state.sync.dirty }));
+    info('同期競合: 自動アップロードの結果', JSON.stringify({ methods: gasRequests.map((r) => r.method), fetches: gasRequests.filter(isFetch).length, uploads: gasRequests.filter((r) => !isFetch(r)).length, status, dirty: stored.state.sync.dirty }));
+    check('同期競合: 自動アップロードはリモートの新しい変更を検出して中止する', gasRequests.some(isFetch) && !gasRequests.some((r) => !isFetch(r)) && status.includes('同期競合') && stored.state.sync.dirty === true, JSON.stringify({ methods: gasRequests.map((r) => r.method), status, dirty: stored.state.sync.dirty }));
     await scenario.context.close();
   }
   {
@@ -988,23 +1066,26 @@ async function runChromium(browser) {
     const sync = { enabled: true, provider: 'gas', gasUrl: 'https://script.google.com/macros/s/safety/exec', autoUpload: false, autoDownload: false, dirty: false, lastSyncAt: '2026-01-01T00:00:00.000Z' };
     const seed = seedState([rule('.ad', 'r_conflict2')], { sync });
     const gasRequests = [];
+    const isFetch = (entry) => String(entry.body || '').includes('"action":"fetch"');
+    const uploads = () => gasRequests.filter((r) => !isFetch(r)).length;
     const scenario = await openScenario(browser, 'plain', seed, {
       store: { open_filter_state_v3: JSON.stringify(seed), open_filter_gas_key: 'GAS_KEY' },
-      routeGas: (method) => method === 'GET' ? remotePayload : { ok: true },
-      gasRequests,
-      wait: 400
+      routeGas: (method, request) => (request.postData() || '').includes('"action":"fetch"') ? remotePayload : { ok: true },
+      gasRequests
     });
     await waitForUi(scenario.page);
     await openPanel(scenario.page);
     await clickShadow(scenario.page, '.uf-tab[data-tab="data"]');
     await clickShadow(scenario.page, '#uf-sync-upload');
+    await waitForConfirm(scenario.page);
     const visible = await confirmVisible(scenario.page);
     await cancelConfirm(scenario.page);
-    const afterCancel = gasRequests.filter((r) => r.method === 'POST').length;
+    await waitForSyncStatus(scenario.page, 'アップロードをキャンセルしました');
+    const afterCancel = uploads();
     await clickShadow(scenario.page, '#uf-sync-upload');
     await acceptConfirm(scenario.page);
-    await scenario.page.waitForTimeout(800);
-    const afterAccept = gasRequests.filter((r) => r.method === 'POST').length;
+    await waitForSyncStatus(scenario.page, 'アップロード完了');
+    const afterAccept = uploads();
     info('同期競合: 手動アップロードの結果', JSON.stringify({ visible, afterCancel, afterAccept }));
     check('同期競合: 手動アップロードは確認後に上書きできる', visible === true && afterCancel === 0 && afterAccept === 1, JSON.stringify({ visible, afterCancel, afterAccept }));
     await scenario.context.close();
@@ -1022,8 +1103,10 @@ async function runChromium(browser) {
     await waitForUi(scenario.page);
     await openPanel(scenario.page);
     await clickShadow(scenario.page, '#uf-global');
-    await scenario.page.waitForTimeout(500);
-    const stored = await readStore(scenario.page);
+    const stored = await waitForStore(scenario.page, (s) => Boolean(
+      s.state && s.state.sites[HOST] && Array.isArray(s.state.sites[HOST].invalid) &&
+      s.state.sites[HOST].invalid.some((r) => r.id === 'r_beacon')
+    ), 8000);
     const profile = stored.state.sites[HOST];
     const beaconRequests = requests.filter((entry) => entry.url.startsWith('/beacon'));
     info('CSS制限: 保存後のルール/復旧待ちと外部リクエスト', JSON.stringify({ rules: profile.rules.map((r) => r.id), invalid: profile.invalid.map((r) => r.id), beaconRequests: beaconRequests.length }));
@@ -1044,17 +1127,21 @@ async function runChromium(browser) {
     const scenario = await openScenario(browser, 'plain', seed, {
       store: { open_filter_state_v3: JSON.stringify(seed), open_filter_gas_key: 'GAS_KEY' },
       routeGas: remotePayload,
-      routeDelayMs: 900,
-      wait: 400
+      routeDelayMs: 900
     });
     await waitForUi(scenario.page);
     await openPanel(scenario.page);
     await clickShadow(scenario.page, '.uf-tab[data-tab="data"]');
+    // ダウンロード要求が実際に発行されたことを待ってからローカル変更する
+    const fetchStarted = scenario.page.waitForRequest(
+      (request) => request.url().includes('/safety/exec') && String(request.postData() || '').includes('"action":"fetch"'),
+      { timeout: 5000 }
+    );
     await clickShadow(scenario.page, '#uf-sync-download');
-    await scenario.page.waitForTimeout(250);
+    await fetchStarted;
     await clickShadow(scenario.page, '#uf-global');
     await cancelConfirm(scenario.page);
-    await scenario.page.waitForTimeout(500);
+    await waitForSyncStatus(scenario.page, 'キャンセル', 10000);
     const stored = await readStore(scenario.page);
     const status = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
@@ -1080,6 +1167,7 @@ async function runChromium(browser) {
       root.querySelector('#uf-gas-key').value = 'KEY';
     });
     await clickShadow(scenario.page, '#uf-sync-save');
+    await waitForSyncStatus(scenario.page, 'GAS URL');
     const status = await scenario.page.evaluate(() => {
       const host = Array.from(document.querySelectorAll('#open-filter-root')).find((h) => h.shadowRoot && h.shadowRoot.querySelector('#uf-trigger'));
       return host.shadowRoot.querySelector('#uf-sync-status').textContent;
@@ -1102,7 +1190,9 @@ async function runChromium(browser) {
       root.querySelector('#uf-gas-transport').value = 'post';
     });
     await clickShadow(scenario.page, '#uf-sync-save');
-    const stored = await readStore(scenario.page);
+    const stored = await waitForStore(scenario.page, (s) => Boolean(
+      s.state && s.state.sync && s.state.sync.gasTransport === 'post' && s.state.sync.gasUrl === 'https://script.google.com/macros/s/safety/exec'
+    ), 8000);
     check('GAS: 送信方式POSTをUIから保存できる', stored.state.sync.gasTransport === 'post' && stored.state.sync.gasUrl === 'https://script.google.com/macros/s/safety/exec', JSON.stringify({ gasTransport: stored.state.sync.gasTransport, gasUrl: stored.state.sync.gasUrl }));
     await scenario.context.close();
   }
@@ -1148,9 +1238,17 @@ async function runFirefox(browser) {
     await firefoxBrowser.close();
   }
   server.close();
-  const failed = results.filter((result) => !result.ok);
-  console.log('\n=== safety 結果: ' + (results.length - failed.length) + ' / ' + results.length + ' 判定OK ===');
-  if (failed.length) for (const failure of failed) console.log('FAILED: ' + failure.name + ' | ' + failure.detail);
+  const checks = results.filter((result) => !result.info);
+  const failed = checks.filter((result) => !result.ok);
+  console.log('\n=== safety 結果: ' + (checks.length - failed.length) + ' / ' + checks.length + ' 判定OK ===');
+  if (!checks.length) {
+    console.error('FAILED: 検証が 1 件も実行されていません');
+    process.exitCode = 1;
+  }
+  if (failed.length) {
+    for (const failure of failed) console.log('FAILED: ' + failure.name + ' | ' + failure.detail);
+    process.exitCode = 1;
+  }
 })().catch((error) => {
   console.error('SAFETY RUNNER ERROR:', error);
   server.close();

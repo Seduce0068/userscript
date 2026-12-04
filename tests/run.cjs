@@ -135,6 +135,36 @@ async function waitForUi(page) {
   }, null, { timeout: 15000 });
 }
 
+async function nextFrame(page) {
+  await page.evaluate(() => new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+}
+
+async function waitForOverlay(page, hidden) {
+  await page.waitForFunction((wantHidden) => {
+    const host = document.getElementById('open-filter-root');
+    const overlay = host && host.shadowRoot && host.shadowRoot.querySelector('#uf-overlay');
+    return Boolean(overlay && overlay.hidden === wantHidden);
+  }, hidden, { timeout: 5000 });
+}
+
+async function waitForTriggerHidden(page, hidden) {
+  await page.waitForFunction((wantHidden) => {
+    const host = document.getElementById('open-filter-root');
+    const trigger = host && host.shadowRoot && host.shadowRoot.querySelector('#uf-trigger');
+    return Boolean(trigger && trigger.hidden === wantHidden);
+  }, hidden, { timeout: 5000 });
+}
+
+async function waitForCheckbox(page, checked) {
+  await page.waitForFunction((wantChecked) => {
+    const host = document.getElementById('open-filter-root');
+    const checkbox = host && host.shadowRoot && host.shadowRoot.querySelector('#uf-hide-trigger');
+    return Boolean(checkbox && checkbox.checked === wantChecked);
+  }, checked, { timeout: 5000 });
+}
+
 async function snapshot(page) {
   return page.evaluate(() => {
     const host = document.getElementById('open-filter-root');
@@ -199,7 +229,7 @@ async function clickShadow(page, selector) {
   }, selector);
   if (!point) throw new Error('shadow element not found: ' + selector);
   await page.mouse.click(point.x, point.y);
-  await page.waitForTimeout(120);
+  await nextFrame(page);
 }
 
 async function screenshot(page, name) {
@@ -238,17 +268,17 @@ async function runChromium(browser, initContent) {
 
   // 歯車ボタンの実クリックでパネルが開く
   await page.mouse.click(center.x, center.y);
-  await page.waitForTimeout(150);
+  await waitForOverlay(page, false);
   snap = await snapshot(page);
   check('歯車ボタンのクリック: パネルが開く', snap.overlayHidden === false);
   await page.keyboard.press('Escape');
-  await page.waitForTimeout(120);
+  await waitForOverlay(page, true);
   snap = await snapshot(page);
   check('歯車ボタンのクリック: Escape で閉じる', snap.overlayHidden === true);
 
   // メニューコマンドでパネルを開く
   await page.evaluate(() => window.__ofMenu['Open Filter 設定を開く']());
-  await page.waitForTimeout(120);
+  await waitForOverlay(page, false);
   snap = await snapshot(page);
   check('メニューコマンド: パネルが開く', snap.overlayHidden === false);
   check('メニューコマンド登録: 4件登録されている', snap.menu.length === 4, JSON.stringify(snap.menu));
@@ -263,6 +293,7 @@ async function runChromium(browser, initContent) {
 
   // チェックボックスを実クリックして歯車を非表示にする
   await clickShadow(page, '#uf-hide-trigger');
+  await waitForTriggerHidden(page, true);
   snap = await snapshot(page);
   check('設定変更: 歯車ボタンが hidden になる', snap.triggerHidden === true);
   check('設定変更: 歯車ボタンの display が none になる', snap.triggerDisplay === 'none', 'display=' + snap.triggerDisplay);
@@ -271,7 +302,7 @@ async function runChromium(browser, initContent) {
 
   // パネルを閉じて画面から消えていることを確認
   await page.keyboard.press('Escape');
-  await page.waitForTimeout(120);
+  await waitForOverlay(page, true);
   snap = await snapshot(page);
   check('パネル: Escape で閉じる', snap.overlayHidden === true);
   const hitHidden = await hitTest(page, center);
@@ -287,46 +318,48 @@ async function runChromium(browser, initContent) {
 
   // キーボードショートカットでパネルを開閉する
   await page.keyboard.press('Alt+Shift+O');
-  await page.waitForTimeout(150);
+  await waitForOverlay(page, false);
   snap = await snapshot(page);
   check('ショートカット: Alt+Shift+O でパネルが開く', snap.overlayHidden === false);
   await clickShadow(page, '.uf-tab[data-tab="site"]');
+  await waitForCheckbox(page, true);
   snap = await snapshot(page);
   check('ショートカットで開いたパネル: チェックボックスが現在値を反映', snap.checkboxChecked === true);
 
   // チェックを外して再表示
   await clickShadow(page, '#uf-hide-trigger');
+  await waitForTriggerHidden(page, false);
   snap = await snapshot(page);
   check('再表示: 歯車ボタンが表示に戻る', snap.triggerHidden === false && snap.triggerDisplay === 'flex', 'hidden=' + snap.triggerHidden + ' display=' + snap.triggerDisplay);
   check('再表示: 状態が保存される (ui.hideTrigger=false)', snap.hideTrigger === false);
 
   await page.keyboard.press('Alt+Shift+O');
-  await page.waitForTimeout(120);
+  await waitForOverlay(page, true);
   snap = await snapshot(page);
   check('ショートカット: Alt+Shift+O でパネルが閉じる', snap.overlayHidden === true);
 
   // メニューコマンドのトグル
   await page.evaluate(() => window.__ofMenu['歯車ボタン（⚙）の表示を切り替える']());
-  await page.waitForTimeout(120);
+  await waitForTriggerHidden(page, true);
   snap = await snapshot(page);
   check('メニューコマンド: 歯車を非表示にできる', snap.triggerHidden === true && snap.hideTrigger === true, 'hidden=' + snap.triggerHidden);
   const hitMenuHidden = await hitTest(page, center);
   check('メニューコマンド非表示: ヒットテストもページ要素', hitMenuHidden && hitMenuHidden.id !== 'uf-trigger', JSON.stringify(hitMenuHidden));
   await page.evaluate(() => window.__ofMenu['歯車ボタン（⚙）の表示を切り替える']());
-  await page.waitForTimeout(120);
+  await waitForTriggerHidden(page, false);
   snap = await snapshot(page);
   check('メニューコマンド: 歯車を再表示できる', snap.triggerHidden === false && snap.hideTrigger === false, 'hidden=' + snap.triggerHidden);
 
   // パネルを開いたままメニューコマンドで切り替えたとき、サイトタブ表示と状態が同期する
   await page.evaluate(() => window.__ofMenu['Open Filter 設定を開く']());
-  await page.waitForTimeout(120);
+  await waitForOverlay(page, false);
   await page.evaluate(() => window.__ofMenu['歯車ボタン（⚙）の表示を切り替える']());
-  await page.waitForTimeout(120);
+  await waitForCheckbox(page, true);
   await clickShadow(page, '.uf-tab[data-tab="site"]');
   snap = await snapshot(page);
   check('パネル表示中のメニュー切替: チェックボックス表示が追従', snap.checkboxChecked === true && snap.triggerHidden === true);
   await page.evaluate(() => window.__ofMenu['歯車ボタン（⚙）の表示を切り替える']());
-  await page.waitForTimeout(120);
+  await waitForCheckbox(page, false);
   snap = await snapshot(page);
   check('パネル表示中のメニュー切替: 再表示も追従', snap.checkboxChecked === false && snap.triggerHidden === false);
 
@@ -347,7 +380,7 @@ async function runFirefox(browser, initContent) {
   check('Firefox: 既存フィルタが動く', snap.adDisplay === 'none');
 
   await page.evaluate(() => window.__ofMenu['歯車ボタン（⚙）の表示を切り替える']());
-  await page.waitForTimeout(120);
+  await waitForTriggerHidden(page, true);
   snap = await snapshot(page);
   check('Firefox: メニューで歯車を非表示にできる', snap.triggerHidden === true && snap.hideTrigger === true);
   await page.reload({ waitUntil: 'load' });
@@ -356,13 +389,15 @@ async function runFirefox(browser, initContent) {
   check('Firefox: リロード後も非表示が維持される', snap.triggerHidden === true);
 
   await page.keyboard.press('Alt+Shift+O');
-  await page.waitForTimeout(200);
+  await waitForOverlay(page, false);
   snap = await snapshot(page);
   check('Firefox: Alt+Shift+O でパネルが開く', snap.overlayHidden === false);
   await clickShadow(page, '.uf-tab[data-tab="site"]');
+  await waitForCheckbox(page, true);
   snap = await snapshot(page);
   check('Firefox: チェックボックスが状態を反映', snap.checkboxChecked === true);
   await clickShadow(page, '#uf-hide-trigger');
+  await waitForTriggerHidden(page, false);
   snap = await snapshot(page);
   check('Firefox: チェックを外すと歯車が再表示', snap.triggerHidden === false && snap.hideTrigger === false);
   await screenshot(page, '04-firefox-panel.png');
@@ -400,6 +435,10 @@ const server = http.createServer((request, response) => {
   server.close();
   const failed = results.filter((result) => !result.ok);
   console.log('\n=== 結果: ' + (results.length - failed.length) + ' / ' + results.length + ' PASS ===');
+  if (!results.length) {
+    console.error('FAILED: 検証が 1 件も実行されていません');
+    process.exitCode = 1;
+  }
   if (failed.length) {
     for (const failure of failed) console.log('FAILED: ' + failure.name + ' | ' + failure.detail);
     process.exitCode = 1;

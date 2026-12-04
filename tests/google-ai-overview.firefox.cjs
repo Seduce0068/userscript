@@ -19,7 +19,11 @@ const visible = async (page, selector) => {
   const page = await browser.newPage();
   await page.goto('file://' + fixture);
   await page.addScriptTag({ content: script });
-  await page.waitForTimeout(300);
+  // CSS 挿入とスキャン完了（対象が非表示になった状態）を待つ。
+  await page.waitForFunction(() => {
+    const target = document.querySelector('#m-x-content');
+    return Boolean(target) && getComputedStyle(target).display === 'none';
+  }, null, { timeout: 8000 });
 
   const errors = [];
 

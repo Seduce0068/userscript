@@ -94,6 +94,9 @@ function dispatchTouch(page, points) {
       const end = i === pts.length - 1;
       el.dispatchEvent(make(p[0], p[1], p[2], end));
     });
+    // クリック抑制（400ms）の起点を記録し、テスト側は固定 sleep ではなく
+    // 経過時間の条件待ちで解除を待つ。
+    window.__lastGestureAt = Date.now();
   }, points);
 }
 
@@ -134,7 +137,6 @@ async function main() {
         ['touchmove', 100, 240],
         ['touchend', 100, 240],
       ]);
-      await page.waitForTimeout(150);
       assert.equal(await currentTweet(page), '111', '縦スワイプで次動画に遷移してはいけない');
       assert.ok(!(await events(page)).includes('advance:swipe'), 'アプリのスワイプハンドラが動いた');
       results.push('縦スワイプ遮断: OK');
@@ -150,12 +152,12 @@ async function main() {
         ['touchend', 100, 240],
       ]);
       await page.evaluate(() => document.getElementById('screen').click());
-      await page.waitForTimeout(100);
       assert.ok(
         !(await events(page)).includes('app:click'),
         '縦スワイプ直後の click を止めていない'
       );
-      await page.waitForTimeout(500);
+      // 遮断は 400ms の時間窓。固定 sleep ではなく経過時間の条件で解除を待つ。
+      await page.waitForFunction(() => Date.now() - window.__lastGestureAt >= 450, null, { timeout: 5000 });
       await page.evaluate(() => document.getElementById('screen').click());
       assert.ok((await events(page)).includes('app:click'), '通常の click を壊している');
       results.push('スワイプ後 click 抑制: OK');
@@ -197,7 +199,6 @@ async function main() {
           new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true })
         );
       });
-      await page.waitForTimeout(150);
       assert.equal(await currentTweet(page), '111', 'ホイールで次動画に遷移してはいけない');
       results.push('ホイール遮断: OK');
       await context.close();
@@ -206,7 +207,6 @@ async function main() {
     {
       const { context, page } = await open(browser, VIEWER_URL);
       await page.keyboard.press('ArrowDown');
-      await page.waitForTimeout(150);
       assert.equal(await currentTweet(page), '111', '矢印キーで次動画に遷移してはいけない');
       results.push('矢印キー遮断: OK');
       await context.close();
@@ -220,7 +220,6 @@ async function main() {
         ['touchmove', 200, 300],
         ['touchend', 200, 300],
       ]);
-      await page.waitForTimeout(150);
       assert.ok((await events(page)).includes('horizontal-ok'), '横スワイプまで遮断してはいけない');
       assert.equal(await currentTweet(page), '111');
       results.push('横スワイプthrough: OK');
@@ -256,7 +255,6 @@ async function main() {
       const { context, page } = await open(browser, VIEWER_URL);
       await page.locator('#comment').focus();
       await page.keyboard.press('ArrowDown');
-      await page.waitForTimeout(150);
       assert.ok(
         (await events(page)).includes('advance:key'),
         '入力欄の矢印キーまで遮断してはいけない'
@@ -273,7 +271,6 @@ async function main() {
         ['touchmove', 100, 240],
         ['touchend', 100, 240],
       ]);
-      await page.waitForTimeout(150);
       assert.ok(
         (await events(page)).includes('advance:swipe'),
         '画像ビューアの縦スワイプを遮断してはいけない'
@@ -292,7 +289,6 @@ async function main() {
         ['touchmove', 100, 240],
         ['touchend', 100, 240],
       ]);
-      await page.waitForTimeout(150);
       assert.ok(
         (await events(page)).includes('advance:swipe'),
         '動画要素のない /mediaViewer のスワイプを遮断してはいけない'
@@ -309,7 +305,6 @@ async function main() {
         ['touchmove', 100, 240],
         ['touchend', 100, 240],
       ]);
-      await page.waitForTimeout(150);
       assert.ok(
         (await events(page)).includes('advance:swipe'),
         'ビューア外のスワイプまで遮断してはいけない'
@@ -322,6 +317,7 @@ async function main() {
   }
 
   for (const line of results) console.log('  - ' + line);
+  assert.ok(results.length > 0, 'テストケースが 1 件も実行されていない');
   console.log('x-video-swipe-blocker regression tests: OK (' + results.length + ' cases)');
 }
 
