@@ -82,6 +82,20 @@ const parseToolText = (msg) => {
   return match ? JSON.parse(match[1]) : text;
 };
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function pollState(stateFn, ready, timeoutMs) {
+  const deadline = Date.now() + (timeoutMs || 8000);
+  let value = null;
+  for (;;) {
+    value = parseToolText(
+      await request('tools/call', { name: 'evaluate_script', arguments: { function: stateFn } }),
+    );
+    if (ready(value) || Date.now() > deadline) return value;
+    await wait(100);
+  }
+}
+
 (async () => {
   await new Promise((resolve) => server.listen(8766, '127.0.0.1', resolve));
 
@@ -114,9 +128,8 @@ const parseToolText = (msg) => {
   }`;
   await request('tools/call', { name: 'evaluate_script', arguments: { function: inject } });
 
-  const after = parseToolText(
-    await request('tools/call', { name: 'evaluate_script', arguments: { function: state } }),
-  );
+  // ユーザースクリプトは 150ms 間隔で切り替えを再試行する。固定 sleep ではなく状態を待つ。
+  const after = await pollState(state, (value) => value.task === 'true', 8000);
 
   await request('tools/call', { name: 'close_firefox_session', arguments: {} }).catch(() => {});
 

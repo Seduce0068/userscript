@@ -32,7 +32,12 @@ const fixture = path.join(root, 'tests/fixtures/gemini-chat-task.html');
   }));
 
   await page.addScriptTag({ content: script });
-  await page.waitForTimeout(400);
+  // スクリプトは 150ms 間隔で再試行するため、固定 sleep ではなく状態を待つ。
+  await page.waitForFunction(
+    () => document.querySelector('#task').getAttribute('aria-pressed') === 'true',
+    null,
+    { timeout: 8000 }
+  );
 
   const after = await page.evaluate(() => ({
     chat: document.querySelector('#chat').getAttribute('aria-pressed'),

@@ -80,6 +80,20 @@ const parseToolText = (msg) => {
   return match ? JSON.parse(match[1]) : text;
 };
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function pollCheck(checkFn, ready, timeoutMs) {
+  const deadline = Date.now() + (timeoutMs || 8000);
+  let value = null;
+  for (;;) {
+    value = parseToolText(
+      await request('tools/call', { name: 'evaluate_script', arguments: { function: checkFn } }),
+    );
+    if (ready(value) || Date.now() > deadline) return value;
+    await wait(100);
+  }
+}
+
 (async () => {
   await new Promise((resolve) => server.listen(8765, '127.0.0.1', resolve));
 
@@ -125,8 +139,7 @@ const parseToolText = (msg) => {
       organic3: vis('#organic-3'),
     };
   }`;
-  const raw = await request('tools/call', { name: 'evaluate_script', arguments: { function: check } });
-  const result = parseToolText(raw);
+  const result = await pollCheck(check, (value) => value.aioBody === false && value.cssBlock === false, 8000);
 
   const errors = [];
   if (result.aioBody !== false) errors.push('#m-x-content が表示されている');

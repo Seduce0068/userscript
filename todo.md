@@ -22,9 +22,6 @@ status: current
 
 - [ ] 実機（Android Edge / Chrome のデスクトップサイト表示）
       で zoom 補正の発振・ピンチ追従を検証
-- [ ] 既存 `safety.cjs` の同期競合テスト失敗を調査・修正
-      （baseline。本次変更と無関係。根拠 `tests/safety.cjs:1151-1153`
-      では FAILED を表示するだけで exit code を設定していない）
 - [ ] **`twitterTool.js` の開始処理を `load` 待ちから即時実行へ** —
       根拠 `twitterTool.js:21`, `twitterTool.js:265` / R2-ER / high
       （`document-idle` では `load` は発火済みでミュート全体が無効）
@@ -141,6 +138,15 @@ status: current
         ピンチ判定 300ms、タップ起点で補正を即時復帰
       - 検証: `/` と `/video_top` でヘッダー44px・1段ナビ・
         `documentElement.scrollWidth == innerWidth` を実測
+- [x] テスト基盤の固定 sleep・0 件 gate を改善（2026-12-04）
+      - `safety.cjs` の FAILED を exit code に反映し、INFO を判定から除外
+      - 固定 `waitForTimeout` を条件待ち（`waitForFunction` /
+        期限付きポーリング）へ置換
+      - GAS の POST 一本化に追随し、同期競合テストの取得を本文の
+        `action=fetch` で識別するよう修正
+      - `npm test` に gemini/Google の静的チェックを追加
+      - 検証: `npm test`（run 39/39、safety 61/61、x-swipe 12 cases）/
+        `git diff --check` / betterleaks
 
 ## ドッグフーディング結果（2026-11-30、1.3.17）
 
@@ -175,9 +181,6 @@ status: current
 - speculative として残す候補: GAS のマルチバイト chunk 上限、
   GitHub Actions のタグ差し替え、公開 URL の可変 master、
   openFilter の CSS 宣言による UI redressing、
-  レシピの低温調理器前提、会計標準の実装不在、
-  pageerror 未検証と固定待機のタイミング依存。
-- `safety.cjs` の FAILED が exit code に反映されない問題は高優先度の
-  既存項目に包含した（根拠 `tests/safety.cjs:1151-1153`）。
+  レシピの低温調理器前提、会計標準の実装不在、pageerror 未検証。
 - 権限分離: 子は読み取り専用で、書き込み・shell・子間通信を禁止。
   DSH の preset でツール deny を担保していないため未担保。

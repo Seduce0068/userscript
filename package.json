@@ -5,7 +5,7 @@
   "description": "Open Filter userscript regression tests",
   "license": "AGPL-3.0-or-later",
   "scripts": {
-    "test": "node tests/check-userscript.mjs && node tests/check-gas.mjs && node tests/run.cjs && node tests/safety.cjs && node tests/x-video-swipe-blocker.cjs && node tests/check-nicovideo.mjs && node tests/google-ai-overview.firefox.cjs && node tests/gemini-default-task.ui.cjs && node tests/gemini-default-task.ui-mcp.cjs",
+    "test": "node tests/check-userscript.mjs && node tests/check-gas.mjs && node tests/check-gemini-task.mjs && node tests/check-google-ai-overview.mjs && node tests/run.cjs && node tests/safety.cjs && node tests/x-video-swipe-blocker.cjs && node tests/check-nicovideo.mjs && node tests/google-ai-overview.firefox.cjs && node tests/gemini-default-task.ui.cjs && node tests/gemini-default-task.ui-mcp.cjs",
     "test:check": "node tests/check-userscript.mjs && node tests/check-gas.mjs && node tests/check-gemini-task.mjs && node tests/check-google-ai-overview.mjs",
     "test:feature": "node tests/run.cjs",
     "test:safety": "node tests/safety.cjs",

@@ -94,6 +94,16 @@ function parse(msg) {
 const call = async (name, args) => parse(await request('tools/call', { name, arguments: args }));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+async function pollState(stateFn, ready, timeoutMs) {
+  const deadline = Date.now() + (timeoutMs || 15000);
+  let value = null;
+  for (;;) {
+    value = await call('evaluate_script', { function: stateFn });
+    if (ready(value) || Date.now() > deadline) return value;
+    await wait(500);
+  }
+}
+
 const stateFn = `() => {
   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const vis = (e) => {
@@ -129,9 +139,8 @@ const stateFn = `() => {
   notify('notifications/initialized', {});
 
   await call('new_page', { url: 'https://www.google.com/search?q=%E9%A1%9E&hl=ja', wait: 'complete' });
-  await wait(8000);
 
-  const before = await call('evaluate_script', { function: stateFn });
+  const before = await pollState(stateFn, (value) => value.captcha || value.hasAio || value.organic > 0, 30000);
   if (before.captcha) {
     console.log('google-ai-overview live: SKIP (Google captcha)');
     await call('close_firefox_session', {}).catch(() => {});
@@ -144,9 +153,7 @@ const stateFn = `() => {
   }
 
   await call('evaluate_script', { function: `() => {\n${body}\n}` });
-  await wait(1500);
-
-  const after = await call('evaluate_script', { function: stateFn });
+  const after = await pollState(stateFn, (value) => value.aioVisible === false && value.style === true, 15000);
   await call('close_firefox_session', {}).catch(() => {});
 
   const errors = [];
