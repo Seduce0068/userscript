@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: "Open Filter 同期用 GAS スクリプト"
-description: "Google Apps Script で Open Filter の設定を同期するための Web アプリ。GET互換とPOST（推奨）に対応する。"
+description: "Google Apps Script で Open Filter の設定を同期するための Web アプリ。共有キーは POST 本文でのみ受け付ける。"
 tags:
   - gas
   - apps-script
@@ -16,8 +16,8 @@ generated:
 
 Open Filter の設定を Google Apps Script（GAS）で同期するためのスクリプトです。
 
-- **POST（推奨）**: 共有キーをリクエスト本文で送信
-- **GET（互換）**: 旧クライアント向け。共有キーが URL クエリに残る
+- **POST**: 共有キーをリクエスト本文で送信する（唯一の受付方法）
+- **GET**: 受け付けない。`{"error":"use-post"}` を返す（キーが URL に残らないようにするため）
 - 設定値は `ScriptProperties` に 3000 文字ずつ分割して保存
 - 共有キーは `OPEN_FILTER_SHARED_KEY` に保存（コードには書かない）
 
