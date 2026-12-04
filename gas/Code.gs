@@ -5,9 +5,9 @@
  * 設定値は ScriptProperties に 3000 文字ずつ分割して保存します。
  *
  * 対応:
- * - GET  /exec?key=...            旧クライアント互換（キーが URL に残る）
- * - POST /exec {key, action:fetch} 新クライアントの取得（キーは本文）
- * - POST /exec {key, content}      新クライアントの保存（キーは本文）
+ * - GET  /exec                    POST 利用を案内するエラーを返す
+ * - POST /exec {key, action:fetch} 取得（キーは本文）
+ * - POST /exec {key, content}      保存（キーは本文）
  */
 
 var PROP_SHARED_KEY = 'OPEN_FILTER_SHARED_KEY';
@@ -17,20 +17,9 @@ var PROP_LEGACY_CONTENT = 'OPEN_FILTER_CONTENT';
 var CHUNK_SIZE = 3000;
 var MAX_CONTENT = 100000;
 
-function doGet(e) {
-    try {
-        var key = e && e.parameter ? String(e.parameter.key || '') : '';
-        if (!key || !safeEqual_(key, getSharedKey_())) {
-            return error_('unauthorized');
-        }
-        return withLock_(function () {
-            var content = readContent_();
-            if (!content) return error_('no-data');
-            return json_(JSON.parse(content));
-        });
-    } catch (error) {
-        return error_('server-error');
-    }
+function doGet() {
+    // 共有キーが URL クエリに残らないよう、GET では受け付けない。
+    return error_('use-post');
 }
 
 function doPost(e) {
