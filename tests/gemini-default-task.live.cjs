@@ -95,6 +95,16 @@ function parse(msg) {
 const call = async (name, args) => parse(await request('tools/call', { name, arguments: args }));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+async function pollState(stateFn, ready, timeoutMs) {
+  const deadline = Date.now() + (timeoutMs || 15000);
+  let value = null;
+  for (;;) {
+    value = await call('evaluate_script', { function: stateFn });
+    if (ready(value) || Date.now() > deadline) return value;
+    await wait(500);
+  }
+}
+
 const stateFn = `() => {
   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const pick = (label) => [...document.querySelectorAll('button')].find((b) => norm(b.textContent) === label);
@@ -117,9 +127,8 @@ const stateFn = `() => {
   notify('notifications/initialized', {});
 
   await call('new_page', { url: 'https://gemini.google.com/app', wait: 'complete' });
-  await wait(6000);
 
-  const before = await call('evaluate_script', { function: stateFn });
+  const before = await pollState(stateFn, (value) => value.loggedOut || value.chat === 'true', 30000);
   if (before.loggedOut) {
     throw new Error('プロファイルがログインしていない（GEMINI_PROFILE_PATH を確認）');
   }
@@ -128,9 +137,7 @@ const stateFn = `() => {
   }
 
   await call('evaluate_script', { function: `() => {\n${body}\n}` });
-  await wait(2000);
-
-  const after = await call('evaluate_script', { function: stateFn });
+  const after = await pollState(stateFn, (value) => value.task === 'true' && value.chat === 'false', 15000);
   await call('close_firefox_session', {}).catch(() => {});
 
   if (after.task !== 'true' || after.chat !== 'false') {
