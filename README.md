@@ -46,3 +46,7 @@ https://raw.githubusercontent.com/Seduce0068/userscript/master/google-hide-ai-ov
 `openFilter.js` は GitHub ではなく Gist で配布されているため、
 2 行目の Gist URL を使う。GitHub の `openFilter.js` はリポジトリ内
 のソースで、インストール用ではない。
+
+## ライセンス
+
+`AGPL-3.0-or-later`（[LICENSE](LICENSE) を参照）。
