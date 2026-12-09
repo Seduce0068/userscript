@@ -5,7 +5,10 @@
   "description": "Open Filter userscript regression tests",
   "license": "AGPL-3.0-or-later",
   "scripts": {
-    "test": "node tests/check-userscript.mjs && node tests/check-gas.mjs && node tests/check-gemini-task.mjs && node tests/check-google-ai-overview.mjs && node tests/run.cjs && node tests/safety.cjs && node tests/x-video-swipe-blocker.cjs && node tests/check-nicovideo.mjs && node tests/google-ai-overview.firefox.cjs && node tests/gemini-default-task.ui.cjs && node tests/gemini-default-task.ui-mcp.cjs",
+    "build": "node scripts/build-userscripts.mjs",
+    "build:check": "node scripts/build-userscripts.mjs --check",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && npm run build:check && node tests/check-userscript.mjs && node tests/check-gas.mjs && node tests/check-gemini-task.mjs && node tests/check-google-ai-overview.mjs && node tests/run.cjs && node tests/safety.cjs && node tests/x-video-swipe-blocker.cjs && node tests/check-nicovideo.mjs && node tests/google-ai-overview.firefox.cjs && node tests/gemini-default-task.ui.cjs && node tests/gemini-default-task.ui-mcp.cjs",
     "test:check": "node tests/check-userscript.mjs && node tests/check-gas.mjs && node tests/check-gemini-task.mjs && node tests/check-google-ai-overview.mjs",
     "test:feature": "node tests/run.cjs",
     "test:safety": "node tests/safety.cjs",
@@ -19,6 +22,8 @@
     "test:google-live": "node tests/google-ai-overview.live.cjs"
   },
   "devDependencies": {
-    "playwright": "1.61.1"
+    "esbuild": "^0.28.2",
+    "playwright": "1.61.1",
+    "typescript": "^6.0.2"
   }
 }

@@ -23,279 +23,115 @@
 // ==/UserScript==
 
 (function() {
-
-    'use strict';
-
-    // =================================================================
-
-    // ⚙️ 設定: ミュートリスト (この部分を編集してください)
-
-    // =================================================================
-
-    // 1. ミュートするアカウントのリスト (小文字で入力してください。@は不要です)
-
-    // 例: ['spamaccount123', 'annoyingbot']
-
-    const MUTED_ACCOUNTS = [
-
-        // ここにミュートしたいアカウントのスクリーンネーム (例: 'example_user') を追加してください
-
-    ];
-
-    // 2. ミュートする単語のリスト (大文字・小文字を区別しません)
-
-    // 例: ['広告', 'プロモーション', '懸賞', 'おすすめトレンド']
-
-    const MUTED_WORDS = ['Song-genics', '山上徹也','山上被告','安倍晋三','安倍元首相','安倍暗殺','安倍首相','旧統一教会','統一教会','テロリスト','安倍首相暗殺','安倍元首相暗殺','フェミニスト','フェミ','ロリコン','ミサンドリ','テロ','カルト','宗教被害者','山上','安倍','鈴木エイト'
-
-        // ここにミュートしたい単語 (例: 'ミュート対象') を追加してください
-
-    ];
-
-    // =================================================================
-
-    // 🔍 ポスト要素のセレクタ
-
-    // =================================================================
-
-    // ポスト/ツイートを囲む最も外側のコンテナ要素のセレクタ
-
-    // data-testid="cellInnerDiv" は、検索結果を含むフィードの各セルを指します。
-
-    const POST_SELECTOR = '[data-testid="cellInnerDiv"], article[data-testid="tweet"]';
-
-    // =================================================================
-
-    // 🛠️ 機能実装
-
-    // =================================================================
-
-    /**
-
-     * 与えられた要素がミュート対象のアカウントまたは単語に一致するかチェックします。
-
-     * @param {HTMLElement} postElement - ポストのDOM要素
-
-     */
-
-    function checkAndMutePost(postElement) {
-
-        if (!postElement) return;
-
-        // 既に処理済みの場合はスキップ
-
-        if (postElement.getAttribute('data-muted-checked') === 'true') {
-
-            return;
-
-        }
-
-        postElement.setAttribute('data-muted-checked', 'true');
-
-        let shouldMute = false;
-
-        let muteReason = '';
-
-        // 1. アカウントミュートのチェック
-
-        // ポスト内のユーザープロフィールへのリンクを探し、そのURLからスクリーンネームを取得します。
-
-        try {
-
-            // スクリーンネームは通常、プロフィール画像や名前のリンクのhrefに含まれます。
-
-            const userLinks = postElement.querySelectorAll('a[href^="/"][role="link"]');
-
-            for (const link of userLinks) {
-
-                // /ユーザー名/status/... のようなリンクを除外するため、hrefの構造を確認
-
-                const href = link.getAttribute('href');
-
-                if (href && href.startsWith('/')) {
-
-                    const hrefParts = href.split('/');
-
-                    // hrefParts[1]がスクリーンネームであると仮定（例: '/screen_name'）
-
-                    if (hrefParts.length === 2 && hrefParts[1].length > 0) {
-
-                        const screenName = hrefParts[1].toLowerCase();
-
-                        if (MUTED_ACCOUNTS.includes(screenName)) {
-
-                            shouldMute = true;
-
-                            muteReason = `アカウント: @${screenName}`;
-
-                            break;
-
-                        }
-
-                    }
-
-                }
-
-            }
-
-        } catch (e) {
-
-            console.error("[X Mute Script] Mute Check (Account) Error:", e);
-
-        }
-
-        // 2. ミュートワードのチェック
-
-        if (!shouldMute) {
-
-            // ポスト内のテキスト全体を取得
-
-            const postText = postElement.innerText || '';
-
-            const normalizedText = postText.toLowerCase();
-
-            for (const word of MUTED_WORDS) {
-
-                if (normalizedText.includes(word.toLowerCase())) {
-
-                    shouldMute = true;
-
-                    muteReason = `単語: "${word}"`;
-
-                    break;
-
-                }
-
-            }
-
-        }
-
-        // 3. ミュート（非表示化）の実行
-
-        if (shouldMute) {
-
-            console.log(`[X Mute Script] ポストを非表示にしました: ${muteReason}`);
-
-            // ポスト要素を完全に非表示にします
-
-            postElement.style.display = 'none';
-
-        }
-
+  "use strict";
+  const MUTED_ACCOUNTS = [
+    // ここにミュートしたいアカウントのスクリーンネーム (例: 'example_user') を追加してください
+  ];
+  const MUTED_WORDS = [
+    "Song-genics",
+    "\u5C71\u4E0A\u5FB9\u4E5F",
+    "\u5C71\u4E0A\u88AB\u544A",
+    "\u5B89\u500D\u664B\u4E09",
+    "\u5B89\u500D\u5143\u9996\u76F8",
+    "\u5B89\u500D\u6697\u6BBA",
+    "\u5B89\u500D\u9996\u76F8",
+    "\u65E7\u7D71\u4E00\u6559\u4F1A",
+    "\u7D71\u4E00\u6559\u4F1A",
+    "\u30C6\u30ED\u30EA\u30B9\u30C8",
+    "\u5B89\u500D\u9996\u76F8\u6697\u6BBA",
+    "\u5B89\u500D\u5143\u9996\u76F8\u6697\u6BBA",
+    "\u30D5\u30A7\u30DF\u30CB\u30B9\u30C8",
+    "\u30D5\u30A7\u30DF",
+    "\u30ED\u30EA\u30B3\u30F3",
+    "\u30DF\u30B5\u30F3\u30C9\u30EA",
+    "\u30C6\u30ED",
+    "\u30AB\u30EB\u30C8",
+    "\u5B97\u6559\u88AB\u5BB3\u8005",
+    "\u5C71\u4E0A",
+    "\u5B89\u500D",
+    "\u9234\u6728\u30A8\u30A4\u30C8"
+    // ここにミュートしたい単語 (例: 'ミュート対象') を追加してください
+  ];
+  const POST_SELECTOR = '[data-testid="cellInnerDiv"], article[data-testid="tweet"]';
+  function checkAndMutePost(postElement) {
+    if (!postElement) return;
+    if (postElement.getAttribute("data-muted-checked") === "true") {
+      return;
     }
-
-    /**
-
-     * 現在ページに存在するすべてのポスト要素に対してチェックを実行します。
-
-     */
-
-    function muteExistingPosts() {
-
-        const posts = document.querySelectorAll(POST_SELECTOR);
-
-        posts.forEach(checkAndMutePost);
-
-    }
-
-    // =================================================================
-
-    // 🔄 MutationObserver で動的なポストの読み込みを監視
-
-    // =================================================================
-
-    /**
-
-     * ページに新しい要素が追加されたことを監視し、新しいポストを処理します。
-
-     */
-
-    function observeNewPosts() {
-
-        // Xのフィードは<body>直下で内容が大きく変化するため、body全体を監視対象とします。
-
-        const targetNode = document.body;
-
-        const config = { childList: true, subtree: true };
-
-        const observer = new MutationObserver((mutationsList, observer) => {
-
-            for (const mutation of mutationsList) {
-
-                if (mutation.type === 'childList') {
-
-                    mutation.addedNodes.forEach(node => {
-
-                        // 要素ノードのみを処理
-
-                        if (node.nodeType === 1) {
-
-                            // 新しく追加されたノード自体がポストであるかチェック
-
-                            if (node.matches && node.matches(POST_SELECTOR)) {
-
-                                checkAndMutePost(node);
-
-                            }
-
-                            // 新しく追加されたノードの内部にポストが含まれるかチェック
-
-                            else if (node.querySelector) {
-
-                                node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
-
-                            }
-
-                        }
-
-                    });
-
-                }
-
+    postElement.setAttribute("data-muted-checked", "true");
+    let shouldMute = false;
+    let muteReason = "";
+    try {
+      const userLinks = postElement.querySelectorAll('a[href^="/"][role="link"]');
+      for (const link of userLinks) {
+        const href = link.getAttribute("href");
+        if (href && href.startsWith("/")) {
+          const hrefParts = href.split("/");
+          if (hrefParts.length === 2 && hrefParts[1].length > 0) {
+            const screenName = hrefParts[1].toLowerCase();
+            if (MUTED_ACCOUNTS.includes(screenName)) {
+              shouldMute = true;
+              muteReason = `\u30A2\u30AB\u30A6\u30F3\u30C8: @${screenName}`;
+              break;
             }
-
-        });
-
-        observer.observe(targetNode, config);
-
+          }
+        }
+      }
+    } catch (e) {
+      console.error("[X Mute Script] Mute Check (Account) Error:", e);
     }
-
-    // スクリプトの開始
-
-    window.addEventListener('load', () => {
-
-        // 初回ロード時に既存のポストを処理
-
-        muteExistingPosts();
-
-        // 以降、動的にロードされるポストを監視
-
-        observeNewPosts();
-
+    if (!shouldMute) {
+      const postText = postElement.innerText || "";
+      const normalizedText = postText.toLowerCase();
+      for (const word of MUTED_WORDS) {
+        if (normalizedText.includes(word.toLowerCase())) {
+          shouldMute = true;
+          muteReason = `\u5358\u8A9E: "${word}"`;
+          break;
+        }
+      }
+    }
+    if (shouldMute) {
+      console.log(`[X Mute Script] \u30DD\u30B9\u30C8\u3092\u975E\u8868\u793A\u306B\u3057\u307E\u3057\u305F: ${muteReason}`);
+      postElement.style.display = "none";
+    }
+  }
+  function muteExistingPosts() {
+    const posts = document.querySelectorAll(POST_SELECTOR);
+    posts.forEach(checkAndMutePost);
+  }
+  function observeNewPosts() {
+    const targetNode = document.body;
+    const config = { childList: true, subtree: true };
+    const observer = new MutationObserver((mutationsList, observer2) => {
+      for (const mutation of mutationsList) {
+        if (mutation.type === "childList") {
+          mutation.addedNodes.forEach((node) => {
+            if (node.nodeType === 1) {
+              if (node.matches && node.matches(POST_SELECTOR)) {
+                checkAndMutePost(node);
+              } else if (node.querySelector) {
+                node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
+              }
+            }
+          });
+        }
+      }
     });
-
-    // SPA (Single Page Application) におけるページ遷移（URL変更）時にも再実行できるように監視
-
-    let lastUrl = location.href;
-
-    new MutationObserver(() => {
-
-        const url = location.href;
-
-        if (url !== lastUrl) {
-
-            lastUrl = url;
-
-            // ページ遷移を検出したら、少し待ってから再実行（DOMの準備を待つ）
-
-            setTimeout(() => {
-
-                muteExistingPosts();
-
-            }, 1000);
-
-        }
-
-    }).observe(document, { subtree: true, childList: true });
-
+    observer.observe(targetNode, config);
+  }
+  window.addEventListener("load", () => {
+    muteExistingPosts();
+    observeNewPosts();
+  });
+  let lastUrl = location.href;
+  new MutationObserver(() => {
+    const url = location.href;
+    if (url !== lastUrl) {
+      lastUrl = url;
+      setTimeout(() => {
+        muteExistingPosts();
+      }, 1e3);
+    }
+  }).observe(document, { subtree: true, childList: true });
 })();

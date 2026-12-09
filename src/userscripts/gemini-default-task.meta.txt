@@ -1,0 +1,13 @@
+// ==UserScript==
+// @name         Gemini: default to Task mode
+// @namespace    https://github.com/Seduce0068
+// @version      0.2.0
+// @description  Gemini Web の Chat/Task トグルを、新規チャット時に Task 側へ寄せる。
+// @author       Seduce0068 + opencode
+// @match        https://gemini.google.com/*
+// @grant        none
+// @run-at       document-idle
+// @noframes
+// @updateURL    https://github.com/Seduce0068/userscript/raw/master/gemini-default-task.user.js
+// @downloadURL  https://github.com/Seduce0068/userscript/raw/master/gemini-default-task.user.js
+// ==/UserScript==

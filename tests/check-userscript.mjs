@@ -28,7 +28,7 @@ const version = (meta.version || [])[0] || '';
 if (!/^\d+\.\d+\.\d+$/.test(version)) {
     errors.push('@version が semver ではありません: ' + version);
 }
-const constMatch = text.match(/const VERSION = '([^']+)';/);
+const constMatch = text.match(/const VERSION = ['"]([^'"]+)['"];/);
 if (!constMatch) {
     errors.push('VERSION 定数がありません');
 } else if (constMatch[1] !== version) {
@@ -73,7 +73,7 @@ for (const host of ['api.github.com', 'gist.githubusercontent.com', 'script.goog
 }
 
 if (!/^\/\/ ==\/UserScript==/m.test(text)) errors.push('メタデータの終端がありません');
-if (!text.includes("'use strict'")) errors.push('use strict がありません');
+if (!/['"]use strict['"]/.test(text)) errors.push('use strict がありません');
 
 for (const pattern of [/\beval\s*\(/, /new\s+Function\s*\(/, /document\.write\s*\(/]) {
     if (pattern.test(text)) errors.push('禁止パターンを検出しました: ' + pattern);

@@ -1,0 +1,14 @@
+// ==UserScript==
+// @name         Google: hide AI Overview
+// @namespace    https://github.com/Seduce0068
+// @version      0.3.0
+// @description  Google 検索結果の「AI による概要」ブロックを、見出し・本文・「もっと見る」まで含めて非表示にする。
+// @author       Seduce0068 + opencode
+// @match        *://www.google.com/search*
+// @match        *://www.google.co.jp/search*
+// @grant        none
+// @run-at       document-start
+// @noframes
+// @updateURL    https://github.com/Seduce0068/userscript/raw/master/google-hide-ai-overview.user.js
+// @downloadURL  https://github.com/Seduce0068/userscript/raw/master/google-hide-ai-overview.user.js
+// ==/UserScript==

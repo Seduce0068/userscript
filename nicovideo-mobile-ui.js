@@ -13,49 +13,8 @@
 // @grant        none
 // ==/UserScript==
 
-(function () {
-  'use strict';
-
-  /**
-   * ニコニコ動画 PC版 → スマホUI化
-   *
-   * 背景 (2026-10 時点の実測):
-   *  - モバイルUAで PC版URL を開くと、サーバ側 302 で sp.nicovideo.jp
-   *    (スマホ版) へ転送される。
-   *  - ただし次の場合は PC版レイアウト(www.nicovideo.jp)のまま表示される。
-   *      1. sp 版の「引き続きWeb版で視聴する」を選んだ場合
-   *         (URL に ?redirected=1 が付き、以降は SPA 遷移でPC版のまま)
-   *      2. Firefox Android の「デスクトップサイト表示」等で UA が PC の場合
-   *         (sp 版は PC版UAを 302 で www へ戻すため、行き来が発生する)
-   *  - PC版レイアウトは #root 直下の min-width: min-content と
-   *    視聴ページの --watch-player-min-width: 728px 等により
-   *    横幅約1240pxを前提に組まれており、スマホ幅では横スクロールになる。
-   *
-   * 方針:
-   *  - sp 版へは転送しない(転送しても PC版UAでは差し戻されるため成立しない)。
-   *    PC版の機能を保ったまま、CSSのみでスマホ向け1カラムUIへ組み替える。
-   *  - ニコニコのデザイントークン/構造(class名の意味的部分、CSS変数、
-   *    data属性)を利用し、ハッシュ化されたclassには依存しない。
-   *  - 旧レイアウト(.BaseLayout-*)のページは viewport 指定が無く、
-   *    スマホで980px幅に縮小表示されるため、viewport メタを補完する。
-   *  - Android 版 Chrome/Edge の「デスクトップサイト表示」では、
-   *    viewport メタが無視され、レイアウト viewport が 980px のまま
-   *    実画面幅(例: 360px)へ縮小される。この状態では本スクリプトの
-   *    CSS は一致するが、CSS px 自体が約0.37倍で描画されるため
-   *    文字・操作部が読めない。この場合のみ html に
-   *    zoom = レイアウト幅 / 実画面幅 を掛け、実効レイアウト幅を
-   *    実画面幅へ戻す(CONFIG.compensateDesktopViewport)。
-   *    zoom は Chromium と Firefox 126+ で利用できる。
-   *  - すべての上書きは @media (max-width: 1239px) 内に限定し、
-   *    広い画面では自動的に無効化される。JS の適用ゲートも
-   *    matchMedia('(max-width: 1239px)') で同じしきい値を使う。
-   *    このしきい値は「PC版キャンバス(約1240px)より狭い」の意味で、
-   *    1024〜1112px の横長タブレットも対象に含まれる(同幅ではPC版
-   *    レイアウトが収まらず横スクロールになるため)。CONFIG.pcCanvasWidth
-   *    は PC版キャンバス幅として残し、zoom 判定側(< 1240)では
-   *    従来どおり使用する。
-   */
-
+(function() {
+  "use strict";
   const CONFIG = {
     // PC版レイアウトが前提とする最小キャンバス幅(px)。
     // これより狭い画面でのみ有効化する。
@@ -70,72 +29,37 @@
     // true にすると最小限の動作ログを console に出す。
     debug: false
   };
-
   const log = (...args) => {
     if (CONFIG.debug) {
-      console.log('[NicoMobileUI]', ...args);
+      console.log("[NicoMobileUI]", ...args);
     }
   };
-
-  // --- 適用条件 ---------------------------------------------------------
-  // タッチ端末またはモバイルUAであり、かつ画面幅が CSS と同じ
-  // 1239px ゲートに一致すること。CONFIG.pcCanvasWidth(1240) は
-  // PC版キャンバス幅として zoom 判定側に残し、ここでのゲートには使わない。
-  // 「デスクトップサイト表示」ではUAがPCになるため、UAだけでなく
-  // タッチ判定(pointer: coarse / maxTouchPoints)も併用する。
-  const hasTouch =
-    (navigator.maxTouchPoints || 0) > 0 ||
-    (typeof window.matchMedia === 'function' &&
-      window.matchMedia('(pointer: coarse)').matches);
-  const isMobileUA =
-    /Android|iPhone|iPad|iPod|Windows Phone|Mobile/i.test(navigator.userAgent);
-  // CSS 側の @media (max-width: 1239px) と同じしきい値を JS ゲートにも使う。
-  // matchMedia が無い環境だけ innerWidth でフォールバックする。
-  const narrowScreen =
-    typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 1239px)').matches
-      : (window.innerWidth || Number.MAX_SAFE_INTEGER) < 1239;
-
+  const hasTouch = (navigator.maxTouchPoints || 0) > 0 || typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  const isMobileUA = /Android|iPhone|iPad|iPod|Windows Phone|Mobile/i.test(navigator.userAgent);
+  const narrowScreen = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 1239px)").matches : (window.innerWidth || Number.MAX_SAFE_INTEGER) < 1239;
   if (!narrowScreen || !(hasTouch || isMobileUA)) {
-    log('skip: narrow=' + narrowScreen, 'touch=' + hasTouch, 'ua=' + isMobileUA);
+    log("skip: narrow=" + narrowScreen, "touch=" + hasTouch, "ua=" + isMobileUA);
     return;
   }
-
-  // --- viewport メタの補完 ---------------------------------------------
-  // 旧レイアウトのページ(/video_top 等)は <meta name="viewport"> を持たず、
-  // スマホでは端末幅ではなく既定の980px幅でレイアウトされ、全体が縮小表示
-  // されてしまう。読み込み直後に width=device-width を補い、ページ自身の
-  // viewport 指定がある場合は読み込み後にそちらへ委ねる。
   function ensureViewportMeta() {
-    const INJECTED_ATTR = 'data-nui-viewport-injected';
-    // 再実行時は自スクリプトが付けた補完 meta を再利用し、1個に正規化する。
-    // 属性セレクタは [attr] または [attr="値"] の形式。
-    // ["attr"] は無効な CSS セレクタなので注意。
+    const INJECTED_ATTR = "data-nui-viewport-injected";
     const injected = document.querySelectorAll(
-      'meta[name="viewport"][' + INJECTED_ATTR + ']'
+      'meta[name="viewport"][' + INJECTED_ATTR + "]"
     );
     let ours = injected.length ? injected[0] : null;
     for (let i = 1; i < injected.length; i++) {
       injected[i].remove();
     }
     if (!ours) {
-      ours = document.createElement('meta');
-      ours.name = 'viewport';
-      ours.content = 'width=device-width, initial-scale=1';
+      ours = document.createElement("meta");
+      ours.name = "viewport";
+      ours.content = "width=device-width, initial-scale=1";
     }
-    // マーカーは補完分を見分けるためのもの。他スクリプトの meta は触らない。
-    ours.setAttribute(INJECTED_ATTR, '1');
-
-    // 補完分(マーカー付き)以外の(ページ自身の) viewport メタを探す。
-    const findSiteMeta = () =>
-      Array.prototype.find.call(
-        document.querySelectorAll('meta[name="viewport"]'),
-        (m) => m !== ours && !m.hasAttribute(INJECTED_ATTR)
-      );
-
-    // head が生成される前は documentElement 直下に置き、head が
-    // 生成された後に head 先頭へ移す(head 内で先頭の viewport 指定が
-    // 優先されるため、常に先頭へ入れる)。
+    ours.setAttribute(INJECTED_ATTR, "1");
+    const findSiteMeta = () => Array.prototype.find.call(
+      document.querySelectorAll('meta[name="viewport"]'),
+      (m) => m !== ours && !m.hasAttribute(INJECTED_ATTR)
+    );
     const place = () => {
       const parent = document.head || document.documentElement;
       if (!parent) {
@@ -146,138 +70,82 @@
       }
       return true;
     };
-
     place();
-
-    // DCL 後にページ自身の viewport メタが追加されるケースへの保険。
-    // addedNodes を軽くふるい分けてから照合し、見つかれば補完分を
-    // 外す。監視は10秒で打ち切り、その時点でも最終照合を行う。
     let timer = 0;
     const observer = new MutationObserver((records) => {
-      const maybeMeta = records.some((record) =>
-        Array.prototype.some.call(
+      const maybeMeta = records.some(
+        (record) => Array.prototype.some.call(
           record.addedNodes,
-          (node) =>
-            node.nodeType === 1 &&
-            (node.nodeName === 'META' ||
-              (typeof node.querySelector === 'function' &&
-                node.querySelector('meta[name="viewport"]')))
+          (node) => node.nodeType === 1 && (node.nodeName === "META" || typeof node.querySelector === "function" && node.querySelector('meta[name="viewport"]'))
         )
       );
       if (!maybeMeta || !findSiteMeta()) {
         return;
       }
-      // ページ自身の viewport 指定が現れたら、こちらは役目を終える。
       ours.remove();
       observer.disconnect();
       clearTimeout(timer);
     });
-
     const start = () => {
       place();
       if (findSiteMeta()) {
-        // ページ自身の指定が既にある場合は補完分を外す。
         ours.remove();
         return;
       }
       observer.observe(document, { childList: true, subtree: true });
       timer = setTimeout(() => {
         observer.disconnect();
-        // 最終照合: サイト側 meta が追加されていれば補完分を除去する。
         if (findSiteMeta()) {
           ours.remove();
         }
-      }, 10000);
+      }, 1e4);
     };
-
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', start, { once: true });
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", start, { once: true });
     } else {
       start();
     }
   }
-
   ensureViewportMeta();
-
-  // --- デスクトップサイト表示の補正 ---------------------------------------
-  // Android 版 Chrome/Edge の「デスクトップサイト表示」では、レイアウト
-  // viewport が 980px のまま実画面幅(例: 360px)へ縮小される。この状態
-  // では @media (max-width: 1239px) は一致するが、CSS px が約0.37倍で
-  // 描画されるため、文字・操作部が読めない。ルート zoom を
-  // レイアウト幅 / 実画面幅 にすると、実効レイアウト幅が実画面幅と
-  // 一致し、PC版の機能を保ったまま等倍で表示できる。
-  //
-  // document-start 時点ではページ自身の viewport メタが未解析で
-  // innerWidth が 980 のことがあり、通常のモバイル表示を誤判定する。
-  // 判定は DOMContentLoaded 以降に行い、遅れて適用される viewport
-  // メタや画面回転にも追従する。
   const getPhysicalWidth = () => {
-    const sw = (window.screen && window.screen.width) || 0;
-    const sh = (window.screen && window.screen.height) || 0;
+    const sw = window.screen && window.screen.width || 0;
+    const sh = window.screen && window.screen.height || 0;
     if (!sw || !sh) {
       return 0;
     }
-    const landscape =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(orientation: landscape)').matches;
+    const landscape = typeof window.matchMedia === "function" && window.matchMedia("(orientation: landscape)").matches;
     return landscape ? Math.max(sw, sh) : Math.min(sw, sh);
   };
-
   const isPhoneSizedScreen = () => {
-    const sw = (window.screen && window.screen.width) || 0;
-    const sh = (window.screen && window.screen.height) || 0;
+    const sw = window.screen && window.screen.width || 0;
+    const sh = window.screen && window.screen.height || 0;
     return sw > 0 && sh > 0 && Math.min(sw, sh) <= 600;
   };
-
-  // CSS zoom が使えるエンジンだけ補正する(未対応なら class/変数を付けない)。
-  const supportsZoom =
-    typeof CSS !== 'undefined' &&
-    typeof CSS.supports === 'function' &&
-    CSS.supports('zoom', '1.5');
-
-  // 適用/解除の境目での揺れを吸収するヒステリシス。
-  const ZOOM_HYSTERESIS = 0.002;
-  // zoom 書き換え直後にブラウザが発火する resize を無視する時間(ms)。
+  const supportsZoom = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("zoom", "1.5");
+  const ZOOM_HYSTERESIS = 2e-3;
   const SELF_RESIZE_SUPPRESS_MS = 200;
-  // 高速点滅防止: 付与後 1000ms は解除しない、
-  // 解除後 1000ms は再付与しないラッチ(ms)。
-  const CLASS_LATCH_MS = 1000;
-  // scale が基準へ戻ってから「操作完了」とみなすまでの安定時間(ms)。
+  const CLASS_LATCH_MS = 1e3;
   const USER_ZOOM_STABLE_MS = 500;
-  // visualViewport.height の基準からの差分でソフトキーボードを検知する。
   const KEYBOARD_HEIGHT_DELTA = 120;
-  // focusout 後に visualViewport.height が基準へ戻らない場合の
-  // キーボード非表示フォールバック時間(ms)。
-  const KEYBOARD_FALLBACK_MS = 1000;
-
+  const KEYBOARD_FALLBACK_MS = 1e3;
   let appliedZoom = 0;
   let baseLayoutWidth = 0;
-  // ユーザーのピンチズーム判定用の基準 scale と、ズーム中フラグ。
   let baselineVisualScale = 0;
   let lastVisualScale = 0;
   let scaleStableSince = 0;
   let userZooming = false;
-  // クラス付け外しのラッチ用タイムスタンプ。
   let lastClassApplyAt = 0;
   let lastClassRemoveAt = 0;
-  // ソフトキーボード検知用の基準高さと状態。
   let baselineVisualViewportHeight = 0;
   let keyboardVisible = false;
   let suppressResizeUntil = 0;
   let compensationTimer = 0;
   let compensationFrame = 0;
-  // focusout 後のキーボード非表示フォールバック用タイマー。
   let keyboardFallbackTimer = 0;
-  // ピンチズーム判定用: 複数指タッチの最終検出時刻。
-  // ダブルタップズームをピンチと誤判定すると補正が解除されて
-  // ページ全体が縮むため、複数指のときだけピンチ扱いにする。
   let lastMultiTouchAt = 0;
-
-  // visualViewport.height が基準より大幅に縮んだらキーボード表示中。
-  // 基準はキーボードが閉じたときに追従させる。
   const updateKeyboardState = () => {
     const vv = window.visualViewport;
-    if (!vv || typeof vv.height !== 'number' || vv.height <= 0) {
+    if (!vv || typeof vv.height !== "number" || vv.height <= 0) {
       keyboardVisible = false;
       return;
     }
@@ -285,26 +153,20 @@
       baselineVisualViewportHeight = vv.height;
       return;
     }
-    keyboardVisible =
-      baselineVisualViewportHeight - vv.height > KEYBOARD_HEIGHT_DELTA;
+    keyboardVisible = baselineVisualViewportHeight - vv.height > KEYBOARD_HEIGHT_DELTA;
     if (!keyboardVisible && vv.height > baselineVisualViewportHeight) {
       baselineVisualViewportHeight = vv.height;
     }
   };
-
-  // 入力欄へフォーカスがある間もキーボード表示中と同じく補正を止める。
   const isTextEntryFocused = () => {
     const el = document.activeElement;
     if (!el || el.nodeType !== 1) return false;
-    return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+    return el.tagName === "INPUT" || el.tagName === "TEXTAREA";
   };
-
-  // force は画面回転の即時再判定にだけ使う。
   const removeDesktopViewportCompensation = (force) => {
     if (!appliedZoom) {
       return;
     }
-    // 付与直後の解除は 1000ms 待つ(高速点滅防止)。
     if (!force && Date.now() - lastClassApplyAt < CLASS_LATCH_MS) {
       return;
     }
@@ -313,137 +175,91 @@
     }
     const root = document.documentElement;
     if (root) {
-      root.classList.remove('nui-desktop-compensated');
-      root.style.removeProperty('--nui-desktop-zoom');
-      // class/var を外した直後の resize で即座に再適用されないよう抑制する。
+      root.classList.remove("nui-desktop-compensated");
+      root.style.removeProperty("--nui-desktop-zoom");
       suppressResizeUntil = Date.now() + SELF_RESIZE_SUPPRESS_MS;
       lastClassRemoveAt = Date.now();
     }
     appliedZoom = 0;
-    log('desktop-viewport compensation removed');
+    log("desktop-viewport compensation removed");
   };
-
   const applyDesktopViewportCompensation = () => {
     updateKeyboardState();
-    // キーボード表示中・入力欄フォーカス中は適用/解除の両方をスキップする。
     if (keyboardVisible || isTextEntryFocused()) {
       return;
     }
-    // zoom 書き換え直後の自己発火 resize は無視する。
     if (Date.now() < suppressResizeUntil) {
       return;
     }
-    // 解除直後の再付与も 1000ms 待つ(高速点滅防止)。
     if (Date.now() - lastClassRemoveAt < CLASS_LATCH_MS) {
       return;
     }
-
     const root = document.documentElement;
     if (!root) {
       return;
     }
-
     const visualScale = window.visualViewport && window.visualViewport.scale;
-    const hasVisualScale = typeof visualScale === 'number';
+    const hasVisualScale = typeof visualScale === "number";
     if (hasVisualScale) {
-      // scale が変化したら安定タイマーをリセットする。
       if (Math.abs(visualScale - (lastVisualScale || visualScale)) >= 0.01) {
         scaleStableSince = Date.now();
         lastVisualScale = visualScale;
       }
-      const scaleStable =
-        !scaleStableSince || Date.now() - scaleStableSince >= USER_ZOOM_STABLE_MS;
-
-      // visualViewport.scale が基準から 0.1 以上逸脱していたら
-      // ユーザーのピンチズームとみなし、基準は上書きせず補正を解除する。
-      // ただし複数指のタッチを伴わない変化（ダブルタップズーム等）は
-      // ピンチではないので解除しない。解除すると補正が外れてページ全体が
-      // 縮み、「レイアウトが遠くなる」症状になるため。
-      // 窓を広げすぎると直前の2本指操作で単指タップまで誤判定するため短くする。
+      const scaleStable = !scaleStableSince || Date.now() - scaleStableSince >= USER_ZOOM_STABLE_MS;
       const pinchLikely = Date.now() - lastMultiTouchAt < 300;
-      if (!userZooming && pinchLikely && baselineVisualScale > 0 &&
-          Math.abs(visualScale - baselineVisualScale) >= 0.1) {
+      if (!userZooming && pinchLikely && baselineVisualScale > 0 && Math.abs(visualScale - baselineVisualScale) >= 0.1) {
         userZooming = true;
         scaleStableSince = Date.now();
         removeDesktopViewportCompensation();
         return;
       }
-      // 基準へ戻ってから最低 500ms 安定するまで「操作完了」へ戻さない。
       if (userZooming) {
         if (scaleStable && Math.abs(visualScale - baselineVisualScale) < 0.1) {
           userZooming = false;
           scaleStableSince = Date.now();
         } else {
-          // ズーム中は再適用しない(解除はラッチ満了後に再試行)。
           removeDesktopViewportCompensation();
           return;
         }
       }
-      // 基準の上書きは操作完了後(キーボード非表示・scale 安定時)のみ。
       if (appliedZoom === 0 && scaleStable) {
         baselineVisualScale = visualScale;
       }
     }
-
-    // zoom 適用後は innerWidth が zoom の影響で変わるため、初回適用前の
-    // innerWidth を安定幅として保持し、未適用時だけ更新する。
     if (appliedZoom === 0) {
       baseLayoutWidth = window.innerWidth || 0;
     }
     const layoutWidth = baseLayoutWidth;
     const physicalWidth = getPhysicalWidth();
-
-    // 解除側にもヒステリシスを入れる。適用中は境目(1.15倍)より
-    // 0.002 低くなるまで解除しないことで、境目付近の揺れによる
-    // 適用/解除の繰り返しを防ぐ。
     const widthRatio = physicalWidth > 0 ? layoutWidth / physicalWidth : 0;
-    const ratioThreshold =
-      appliedZoom > 0 ? 1.15 - ZOOM_HYSTERESIS : 1.15;
-    const shouldCompensate =
-      supportsZoom &&
-      CONFIG.compensateDesktopViewport &&
-      !userZooming &&
-      hasTouch &&
-      isPhoneSizedScreen() &&
-      (window.devicePixelRatio || 1) >= 2 &&
-      physicalWidth > 0 &&
-      layoutWidth >= 700 &&
-      layoutWidth < CONFIG.pcCanvasWidth &&
-      widthRatio > ratioThreshold;
-
+    const ratioThreshold = appliedZoom > 0 ? 1.15 - ZOOM_HYSTERESIS : 1.15;
+    const shouldCompensate = supportsZoom && CONFIG.compensateDesktopViewport && !userZooming && hasTouch && isPhoneSizedScreen() && (window.devicePixelRatio || 1) >= 2 && physicalWidth > 0 && layoutWidth >= 700 && layoutWidth < CONFIG.pcCanvasWidth && widthRatio > ratioThreshold;
     if (!shouldCompensate) {
       removeDesktopViewportCompensation();
       return;
     }
-
     const zoom = Math.min(
       CONFIG.maxDesktopZoom,
       Math.max(1.05, layoutWidth / physicalWidth)
     );
-    if (
-      root.classList.contains('nui-desktop-compensated') &&
-      Math.abs(zoom - appliedZoom) < ZOOM_HYSTERESIS
-    ) {
+    if (root.classList.contains("nui-desktop-compensated") && Math.abs(zoom - appliedZoom) < ZOOM_HYSTERESIS) {
       return;
     }
     appliedZoom = zoom;
-    root.style.setProperty('--nui-desktop-zoom', zoom.toFixed(3));
-    root.classList.add('nui-desktop-compensated');
+    root.style.setProperty("--nui-desktop-zoom", zoom.toFixed(3));
+    root.classList.add("nui-desktop-compensated");
     lastClassApplyAt = Date.now();
-    // ここで innerWidth が変わり resize が飛ぶため短時間だけ無視する。
     suppressResizeUntil = Date.now() + SELF_RESIZE_SUPPRESS_MS;
     log(
-      'desktop-viewport compensation',
-      'layout=' + layoutWidth,
-      'physical=' + physicalWidth,
-      'zoom=' + zoom.toFixed(3)
+      "desktop-viewport compensation",
+      "layout=" + layoutWidth,
+      "physical=" + physicalWidth,
+      "zoom=" + zoom.toFixed(3)
     );
   };
-
-   const scheduleCompensation = () => {
-     updateKeyboardState();
-     // 即時適用は行わず requestAnimationFrame で1フレーム1回に集約する。
-    if (typeof window.requestAnimationFrame === 'function') {
+  const scheduleCompensation = () => {
+    updateKeyboardState();
+    if (typeof window.requestAnimationFrame === "function") {
       if (!compensationFrame) {
         compensationFrame = window.requestAnimationFrame(() => {
           compensationFrame = 0;
@@ -453,25 +269,21 @@
     } else {
       applyDesktopViewportCompensation();
     }
-     // trailing timer を 100ms に短縮する。自己発火 suppression が
-     // 残っている間に満了しても再計算せず、切れてから改めてスケジュールする。
-     clearTimeout(compensationTimer);
-     compensationTimer = setTimeout(() => {
-       compensationTimer = 0;
-       if (Date.now() < suppressResizeUntil) {
-         scheduleCompensation();
-         return;
-       }
-       applyDesktopViewportCompensation();
-     }, 100);
-   };
-
-  if (document.readyState === 'loading') {
+    clearTimeout(compensationTimer);
+    compensationTimer = setTimeout(() => {
+      compensationTimer = 0;
+      if (Date.now() < suppressResizeUntil) {
+        scheduleCompensation();
+        return;
+      }
+      applyDesktopViewportCompensation();
+    }, 100);
+  };
+  if (document.readyState === "loading") {
     document.addEventListener(
-      'DOMContentLoaded',
+      "DOMContentLoaded",
       () => {
         scheduleCompensation();
-        // ページ自身の viewport メタが遅れて適用されるケースの保険。
         setTimeout(() => {
           if (!appliedZoom && !userZooming) scheduleCompensation();
         }, 1200);
@@ -484,97 +296,87 @@
       if (!appliedZoom && !userZooming) scheduleCompensation();
     }, 1200);
   }
-
-  window.addEventListener('resize', scheduleCompensation, { passive: true });
-   if (window.visualViewport) {
-     window.visualViewport.addEventListener('resize', scheduleCompensation, {
-       passive: true
-     });
-   }
-   // 入力欄のフォーカス/ブラーでもキーボード状態を見直して再評価する。
-   const alignSearchPanel = () => {
-      const form = document.querySelector('header form[role="search"]');
-      const panel = Array.prototype.find.call(
-        document.querySelectorAll('[class*="z_webHeader"]'),
-        (e) => e.tagName !== 'HEADER'
-      );
-      if (!form || !panel) {
+  window.addEventListener("resize", scheduleCompensation, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", scheduleCompensation, {
+      passive: true
+    });
+  }
+  const alignSearchPanel = () => {
+    const form = document.querySelector('header form[role="search"]');
+    const panel = Array.prototype.find.call(
+      document.querySelectorAll('[class*="z_webHeader"]'),
+      (e) => e.tagName !== "HEADER"
+    );
+    if (!form || !panel) {
+      return;
+    }
+    const zoomValue = parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue(
+        "--nui-desktop-zoom"
+      )
+    );
+    const zoom = zoomValue > 0 ? zoomValue : 1;
+    const left = form.getBoundingClientRect().left / zoom;
+    const width = "calc(100vw / " + zoom.toFixed(3) + " - " + left.toFixed(1) + "px - 8px)";
+    panel.style.setProperty("left", left.toFixed(1) + "px", "important");
+    panel.style.setProperty("width", width, "important");
+    panel.style.setProperty("max-width", width, "important");
+  };
+  const onTextEntryFocusChange = (event) => {
+    clearTimeout(keyboardFallbackTimer);
+    keyboardFallbackTimer = 0;
+    updateKeyboardState();
+    scheduleCompensation();
+    if (!event || event.type !== "focusout") {
+      setTimeout(alignSearchPanel, 0);
+      setTimeout(alignSearchPanel, 150);
+      return;
+    }
+    const recheckFocus = () => {
+      if (isTextEntryFocused()) {
         return;
       }
-      const zoomValue = parseFloat(
-        getComputedStyle(document.documentElement).getPropertyValue(
-          '--nui-desktop-zoom'
-        )
-      );
-      const zoom = zoomValue > 0 ? zoomValue : 1;
-      const left = form.getBoundingClientRect().left / zoom;
-      const width = 'calc(100vw / ' + zoom.toFixed(3) + ' - ' + left.toFixed(1) + 'px - 8px)';
-      panel.style.setProperty('left', left.toFixed(1) + 'px', 'important');
-      panel.style.setProperty('width', width, 'important');
-      panel.style.setProperty('max-width', width, 'important');
+      updateKeyboardState();
+      scheduleCompensation();
     };
-    const onTextEntryFocusChange = (event) => {
-     clearTimeout(keyboardFallbackTimer);
-     keyboardFallbackTimer = 0;
-     updateKeyboardState();
-     scheduleCompensation();
-     if (!event || event.type !== 'focusout') {
-        setTimeout(alignSearchPanel, 0);
-        setTimeout(alignSearchPanel, 150);
-       return;
-     }
-     // focusout 直後は activeElement が入力欄のままになることがある。
-     // 次のフレームで再確認し、入力欄でなくなった時点で必ず再評価する。
-     const recheckFocus = () => {
-       if (isTextEntryFocused()) {
-         return;
-       }
-       updateKeyboardState();
-       scheduleCompensation();
-     };
-     if (typeof window.requestAnimationFrame === 'function') {
-       window.requestAnimationFrame(recheckFocus);
-     } else {
-       setTimeout(recheckFocus, 0);
-     }
-     // visualViewport.height が基準へ戻らない場合の保険。
-     // タイムアウト後もフォーカスが外れていればキーボード非表示とみなす。
-     keyboardFallbackTimer = setTimeout(() => {
-       keyboardFallbackTimer = 0;
-       if (isTextEntryFocused()) {
-         return;
-       }
-       const vv = window.visualViewport;
-       if (vv && typeof vv.height === 'number' && vv.height > 0) {
-         // 現在の高さを新基準にして、以降の再計算で true に戻らないようにする。
-         baselineVisualViewportHeight = vv.height;
-       }
-       keyboardVisible = false;
-       scheduleCompensation();
-     }, KEYBOARD_FALLBACK_MS);
-   };
-   document.addEventListener('focusin', onTextEntryFocusChange, true);
-   document.addEventListener('focusout', onTextEntryFocusChange, true);
-  // 複数指タッチを記録し、ピンチとダブルタップを区別する。
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(recheckFocus);
+    } else {
+      setTimeout(recheckFocus, 0);
+    }
+    keyboardFallbackTimer = setTimeout(() => {
+      keyboardFallbackTimer = 0;
+      if (isTextEntryFocused()) {
+        return;
+      }
+      const vv = window.visualViewport;
+      if (vv && typeof vv.height === "number" && vv.height > 0) {
+        baselineVisualViewportHeight = vv.height;
+      }
+      keyboardVisible = false;
+      scheduleCompensation();
+    }, KEYBOARD_FALLBACK_MS);
+  };
+  document.addEventListener("focusin", onTextEntryFocusChange, true);
+  document.addEventListener("focusout", onTextEntryFocusChange, true);
   const markMultiTouch = (event) => {
     if (event.touches && event.touches.length > 1) {
       lastMultiTouchAt = Date.now();
     }
   };
-  window.addEventListener('touchstart', markMultiTouch, {
+  window.addEventListener("touchstart", markMultiTouch, {
     passive: true,
     capture: true
   });
-  window.addEventListener('touchmove', markMultiTouch, {
+  window.addEventListener("touchmove", markMultiTouch, {
     passive: true,
     capture: true
   });
-  window.addEventListener('touchend', markMultiTouch, {
+  window.addEventListener("touchend", markMultiTouch, {
     passive: true,
     capture: true
   });
-  // タップ起点で補正が外れていたら即座に戻す。解除→再付与のラッチで
-  // 1秒以上「縮んだまま」が残るのを防ぐ。ピンチ中は邪魔しない。
   const restoreOnInteraction = () => {
     if (appliedZoom || userZooming) {
       return;
@@ -583,38 +385,30 @@
     suppressResizeUntil = 0;
     scheduleCompensation();
   };
-  document.addEventListener('pointerdown', restoreOnInteraction, {
+  document.addEventListener("pointerdown", restoreOnInteraction, {
     passive: true,
     capture: true
   });
-   // 画面回転は自己発火抑制・rAF 集約の対象外として即座に再判定する。
-   window.addEventListener(
-     'orientationchange',
-     () => {
-       suppressResizeUntil = 0;
-       // 回転は明示的なユーザー操作なのでラッチを外して即座に再判定する。
-       lastClassApplyAt = 0;
-       lastClassRemoveAt = 0;
-       baselineVisualViewportHeight = 0;
-       keyboardVisible = false;
-       scaleStableSince = 0;
-       if (compensationFrame && typeof window.cancelAnimationFrame === 'function') {
-         window.cancelAnimationFrame(compensationFrame);
-         compensationFrame = 0;
-       }
-       // 一旦解除して appliedZoom=0 を経由させ、baseLayoutWidth を
-       // 回転後の新しい innerWidth で採取し直す。
-       removeDesktopViewportCompensation(true);
-       lastClassRemoveAt = 0;
-       suppressResizeUntil = 0;
-       applyDesktopViewportCompensation();
-     },
+  window.addEventListener(
+    "orientationchange",
+    () => {
+      suppressResizeUntil = 0;
+      lastClassApplyAt = 0;
+      lastClassRemoveAt = 0;
+      baselineVisualViewportHeight = 0;
+      keyboardVisible = false;
+      scaleStableSince = 0;
+      if (compensationFrame && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(compensationFrame);
+        compensationFrame = 0;
+      }
+      removeDesktopViewportCompensation(true);
+      lastClassRemoveAt = 0;
+      suppressResizeUntil = 0;
+      applyDesktopViewportCompensation();
+    },
     { passive: true }
   );
-
-  // --- スマホ向けスタイル ------------------------------------------------
-  // 上書きは「PC版レイアウトの固定幅・2カラム組み」の解除に限定し、
-  // 色・書体などは本体のデザインをそのまま使う。
   const MOBILE_CSS = String.raw`
 @media (max-width: 1239px) {
   /* ================================================================
@@ -1489,29 +1283,21 @@
   }
 }
 `;
-
-  // --- CSS注入 ----------------------------------------------------------
-  // document-start では document.head が未生成のことがあるため、
-  // 常に存在する documentElement へ追加する。documentElement すら
-  // 無い注入タイミング(拡張機能等)では生成を待って追加する。
-  const STYLE_ID = 'nicovideo-mobile-ui-style';
-  const STYLE_OWNER = 'nicovideo-mobile-ui';
-  const style = document.createElement('style');
+  const STYLE_ID = "nicovideo-mobile-ui-style";
+  const STYLE_OWNER = "nicovideo-mobile-ui";
+  const style = document.createElement("style");
   style.id = STYLE_ID;
-  style.setAttribute('data-nui-owner', STYLE_OWNER);
+  style.setAttribute("data-nui-owner", STYLE_OWNER);
   style.textContent = MOBILE_CSS;
-
   const mountStyle = () => {
     const parent = document.head || document.documentElement;
     if (!parent) {
       return false;
     }
-    // 自スクリプトが付けたマーカー付き style を探す。
     const marked = document.querySelectorAll(
-      'style#' + STYLE_ID + '[data-nui-owner="' + STYLE_OWNER + '"]'
+      "style#" + STYLE_ID + '[data-nui-owner="' + STYLE_OWNER + '"]'
     );
     if (marked.length) {
-      // 再実行時は既存要素を再利用し、内容を更新して1個に正規化する。
       const ours = marked[0];
       ours.textContent = MOBILE_CSS;
       for (let i = 1; i < marked.length; i++) {
@@ -1522,18 +1308,16 @@
       }
       return true;
     }
-    // マーカーが無い同名 id は他スクリプトのものなので触らない。
     parent.appendChild(style);
     return true;
   };
-
   if (mountStyle()) {
-    log('style injected');
+    log("style injected");
   } else {
     const observer = new MutationObserver(() => {
       if (mountStyle()) {
         observer.disconnect();
-        log('style injected (deferred)');
+        log("style injected (deferred)");
       }
     });
     observer.observe(document, { childList: true, subtree: true });

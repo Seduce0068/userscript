@@ -1,0 +1,17 @@
+// ==UserScript==
+// @name         C
+// @namespace    https://example.com/
+// @version      1.5.1
+// @updateURL    https://github.com/Seduce0068/userscript/raw/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
+// @downloadURL  https://github.com/Seduce0068/userscript/raw/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
+// @description  Hardened log export and diagnostic report.
+// @match        *://*/*
+// @noframes
+// @grant        GM_info
+// @grant        GM_download
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_deleteValue
+// @grant        GM_listValues
+// @run-at       document-start
+// ==/UserScript==
