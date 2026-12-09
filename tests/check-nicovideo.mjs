@@ -60,7 +60,7 @@ if (updateUrl && downloadUrl && updateUrl !== downloadUrl) {
     errors.push('@updateURL と @downloadURL が一致しません');
 }
 
-if (!text.includes("'use strict'")) errors.push('use strict がありません');
+if (!/['"]use strict['"]/.test(text)) errors.push('use strict がありません');
 if (!/\(\s*function\s*\(\s*\)\s*\{/.test(text)) {
     errors.push('IIFE の開始がありません');
 }

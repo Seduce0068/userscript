@@ -40,6 +40,9 @@ npx playwright install chromium firefox
 npm test
 ```
 
+`npm test` は `npm run typecheck` と `npm run build:check` を先に実行し、
+TypeScript ソースから生成した配布用 `.js` が最新かどうかも確認します。
+
 個別実行:
 
 ```bash

@@ -11,6 +11,25 @@ generated:
   at: "2026-11-29T16:08:00+09:00"
 ---
 
+## TypeScript からの生成
+
+配布用 `.js` は直接編集せず、`src/userscripts/` の `.ts` と `.meta.txt` から生成します。
+
+```bash
+npm install
+npm run build
+npm run build:check
+npm run typecheck
+```
+
+`npm run build` は TypeScript を esbuild でトランスパイルし、Userscript メタデータを
+先頭に付けてルートの配布ファイルへ書き出します。`build:check` は生成物と
+ソースの一致を確認し、`npm test` の先頭で自動実行されます。
+
+移行直後の 4 ファイル（`force-pwa-everywhere` / `nicovideo-mobile-ui` /
+`open-filter` / `x-video-swipe-blocker`）は `@ts-nocheck` 付きで、型注釈を
+段階的に追加する予定です。他の 7 ファイルは型チェック対象です。
+
 ## Violentmonkey の URL からインストール
 
 Violentmonkey のダッシュボードで「URL からインストール」を選び、
