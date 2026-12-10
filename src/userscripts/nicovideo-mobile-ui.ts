@@ -1,4 +1,3 @@
-// @ts-nocheck
 (function () {
   'use strict';
 
@@ -100,7 +99,7 @@
     const injected = document.querySelectorAll(
       'meta[name="viewport"][' + INJECTED_ATTR + ']'
     );
-    let ours = injected.length ? injected[0] : null;
+    let ours: HTMLMetaElement | null = injected.length ? (injected[0] as HTMLMetaElement) : null;
     for (let i = 1; i < injected.length; i++) {
       injected[i].remove();
     }
@@ -286,7 +285,7 @@
   };
 
   // force は画面回転の即時再判定にだけ使う。
-  const removeDesktopViewportCompensation = (force) => {
+  const removeDesktopViewportCompensation = (force?: boolean) => {
     if (!appliedZoom) {
       return;
     }
