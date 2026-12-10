@@ -1,4 +1,3 @@
-// @ts-nocheck
 (function () {
     'use strict';
 
@@ -358,7 +357,7 @@
         }
     }
 
-    function saveState(options = {}) {
+    function saveState(options: { skipSync?: boolean } = {}) {
         if (storageBlocked) {
             notifyStorageBlocked();
             return false;
@@ -423,7 +422,7 @@
         if (opts.render !== false && uiRoot) renderAll();
     }
 
-    function runStateChange(mutator, options = {}) {
+    function runStateChange(mutator, options: { skipSync?: boolean; refreshCss?: boolean; apply?: boolean; sync?: boolean; render?: boolean } = {}) {
         const snapshot = snapshotState();
         try {
             mutator();
@@ -565,7 +564,7 @@
         return type === 'remove' || type === 'css';
     }
 
-    function countDestructiveRules(sites) {
+    function countDestructiveRules(sites: Record<string, any>) {
         let count = 0;
         for (const profile of Object.values(sites || {})) {
             if (!profile || !Array.isArray(profile.rules)) continue;
@@ -609,7 +608,7 @@
         }
     }
 
-    function setSyncStatus(message, isError) {
+    function setSyncStatus(message, isError?: boolean) {
         syncStatus = String(message || '');
         syncStatusIsError = isError === true;
         if (!uiRoot) return;
@@ -620,7 +619,7 @@
     }
 
     function githubRequest(method, url, body, token) {
-        return new Promise((resolve, reject) => {
+        return new Promise<any>((resolve, reject) => {
             const headers = {
                 'Accept': 'application/vnd.github+json',
                 'Authorization': 'Bearer ' + token,
@@ -681,8 +680,8 @@
         });
     }
 
-    function gasRequest(method, content) {
-        return new Promise((resolve, reject) => {
+    function gasRequest(method, content?) {
+        return new Promise<any>((resolve, reject) => {
             const url = String(state.sync.gasUrl || '').trim();
             const key = getGasKey();
             if (!url) {
@@ -803,7 +802,7 @@
         return { remoteSyncedAt: typeof remote.syncedAt === 'string' ? remote.syncedAt : '' };
     }
 
-    async function syncUpload(options = {}) {
+    async function syncUpload(options: { force?: boolean } = {}) {
         if (typeof GM_xmlhttpRequest !== 'function') {
             throw new Error('GM_xmlhttpRequest が利用できません。');
         }
@@ -890,7 +889,7 @@
         }
     }
 
-    async function syncDownload(options = {}) {
+    async function syncDownload(options: { silent?: boolean; force?: boolean } = {}) {
         if (typeof GM_xmlhttpRequest !== 'function') {
             throw new Error('GM_xmlhttpRequest が利用できません。');
         }
@@ -935,12 +934,12 @@
 
             const remoteSites = Object.keys(data.sites).length;
             const localSites = Object.keys(state.sites).length;
-            const countRules = (sites) => Object.values(sites || {}).reduce((total, profile) => {
+            const countRules = (sites: Record<string, any>) => Object.values(sites || {}).reduce((total, profile) => {
                 return total + (profile && Array.isArray(profile.rules) ? profile.rules.length : 0);
             }, 0);
             const localRules = countRules(state.sites);
 
-            const normalized = normalizeState(data);
+            const normalized: any = normalizeState(data);
             const normalizedRules = countRules(normalized.sites);
             if ((remoteSites === 0 || normalizedRules === 0) && (localSites > 0 || localRules > 0)) {
                 // 空のリモートデータでローカル設定を静かに消さない
@@ -1301,7 +1300,7 @@
 
                 const parent = current.parentElement;
                 if (parent) {
-                    const sameTag = Array.from(parent.children).filter((child) => child.tagName === current.tagName);
+                    const sameTag = Array.from(parent.children).filter((child: any) => child.tagName === current.tagName);
                     if (sameTag.length > 1) {
                         part += `:nth-of-type(${sameTag.indexOf(current) + 1})`;
                     }
@@ -1335,7 +1334,7 @@
                 } else {
                     const parent = current.parentElement;
                     if (parent) {
-                        const sameTag = Array.from(parent.children).filter((child) => child.tagName === current.tagName);
+                        const sameTag = Array.from(parent.children).filter((child: any) => child.tagName === current.tagName);
                         if (sameTag.length > 1) {
                             part += `:nth-of-type(${sameTag.indexOf(current) + 1})`;
                         }
@@ -1471,9 +1470,9 @@
     // ------------------------------------------------------------------
 
     const stats = { hidden: 0, styled: 0, removed: 0, capped: false };
-    const appliedElements = new Set();
-    const savedHideDisplay = new WeakMap();
-    const selfMutationAt = new WeakMap();
+    const appliedElements = new Set<any>();
+    const savedHideDisplay = new WeakMap<any, any>();
+    const selfMutationAt = new WeakMap<any, number>();
     let dynamicTimer = 0;
     let lastDynamicApply = 0;
     let dynamicPending = false;
@@ -1482,7 +1481,7 @@
     let lastPageCss = '';
     let observer = null;
     const MAX_PENDING = 2000;
-    const pendingNodes = new Set();
+    const pendingNodes = new Set<any>();
     let needsFullApply = false;
     let flushScheduled = false;
     let flushRaf = 0;
@@ -1557,7 +1556,7 @@
                 if (saved && saved.value) element.style.setProperty('display', saved.value, saved.priority || '');
                 else element.style.removeProperty('display');
             }
-            for (const className of Array.from(element.classList)) {
+            for (const className of Array.from(element.classList) as string[]) {
                 if (className.startsWith(CSS_CLASS_PREFIX)) element.classList.remove(className);
             }
         }
@@ -1745,7 +1744,7 @@
     }
 
     function buildObservationOptions(rules) {
-        const attributeFilter = new Set();
+        const attributeFilter = new Set<string>();
         let characterData = false;
         for (const rule of rules) {
             collectSelectorAttributes(rule.selector, attributeFilter);
@@ -1757,7 +1756,7 @@
                 if (rule.probe.type === 'text') characterData = true;
             }
         }
-        const options = { childList: true, subtree: true };
+        const options: MutationObserverInit & Record<string, any> = { childList: true, subtree: true };
         if (attributeFilter.size) {
             options.attributes = true;
             options.attributeFilter = Array.from(attributeFilter);
@@ -1816,8 +1815,8 @@
                     nodes.push(node);
                 }
                 if (hasTextRules) {
-                    const textChanged = Array.from(mutation.addedNodes).some((node) => node.nodeType === 3) ||
-                        Array.from(mutation.removedNodes).some((node) => node.nodeType === 3);
+                    const textChanged = Array.from(mutation.addedNodes).some((node: any) => node.nodeType === 3) ||
+                        Array.from(mutation.removedNodes).some((node: any) => node.nodeType === 3);
                     if (textChanged) dynamicChanged = true;
                 }
                 if (hasCountRules && (mutation.addedNodes.length || mutation.removedNodes.length)) {
@@ -2471,7 +2470,7 @@
 
     function bindUi() {
         const query = (selector) => uiRoot.querySelector(selector);
-        const queryAll = (selector) => Array.from(uiRoot.querySelectorAll(selector));
+        const queryAll = (selector: string): any[] => Array.from(uiRoot.querySelectorAll(selector));
 
         query('#uf-trigger').addEventListener('click', openPanel);
         query('#uf-trigger').addEventListener('keydown', (event) => {
@@ -2646,7 +2645,7 @@
     let confirmLastFocus = null;
     let panelLastFocus = null;
 
-    function confirmAction(message, options = {}) {
+    function confirmAction(message, options: { okLabel?: string; danger?: boolean } = {}) {
         if (!uiRoot) {
             // 確認UIが使えない環境で window.confirm にフォールバックすると
             // ページ側の上書きで確認を回避され得るため、操作を中止する
@@ -2695,10 +2694,10 @@
         resolve(result === true);
     }
 
-    function getFocusable(container) {
+    function getFocusable(container: any): any[] {
         if (!container) return [];
         return Array.from(container.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
-            .filter((element) => !element.disabled && !element.hidden && element.getClientRects().length > 0);
+            .filter((element: any) => !element.disabled && !element.hidden && element.getClientRects().length > 0);
     }
 
     function trapTabKey(event, container) {
@@ -2768,7 +2767,7 @@
 
     function switchTab(name) {
         const query = (selector) => uiRoot.querySelector(selector);
-        Array.from(uiRoot.querySelectorAll('.uf-tab')).forEach((button) => {
+        Array.from(uiRoot.querySelectorAll('.uf-tab')).forEach((button: any) => {
             const selected = button.dataset.tab === name;
             button.classList.toggle('is-active', selected);
             button.setAttribute('aria-selected', selected ? 'true' : 'false');
@@ -3223,7 +3222,7 @@
     // ピッカー
     // ------------------------------------------------------------------
 
-    function startPicker(onPick, options = {}) {
+    function startPicker(onPick, options: { tip?: string } = {}) {
         if (pickerState) return;
 
         const pickerHost = document.createElement('div');
@@ -3546,10 +3545,10 @@
             const json = JSON.stringify(state);
             const bytes = new Blob([json]).size;
             const sites = Object.keys(state.sites).length;
-            const rules = Object.values(state.sites).reduce((total, profile) => {
+            const rules = Object.values(state.sites).reduce((total, profile: any) => {
                 return total + (profile.rules ? profile.rules.length : 0);
             }, 0);
-            const invalid = Object.values(state.sites).reduce((total, profile) => {
+            const invalid = Object.values(state.sites).reduce((total, profile: any) => {
                 return total + (profile.invalid ? profile.invalid.length : 0);
             }, 0);
             element.textContent = `${sites} サイト / ${rules} ルール / 復旧待ち ${invalid} 件 / 約 ${formatBytes(bytes)}` +
@@ -3672,7 +3671,7 @@
     }
 
     function countImported(imported) {
-        const profiles = Object.values(imported.sites || {});
+        const profiles: any[] = Object.values(imported.sites || {});
         return {
             sites: profiles.length,
             rules: profiles.reduce((total, profile) => total + profile.rules.length, 0),

@@ -1,4 +1,3 @@
-// @ts-nocheck
 (function () {
   'use strict';
 
@@ -19,7 +18,7 @@
    * ------------------------------------------------------------- */
   const VIEWER_RE = /^\/[^/]+\/status\/(\d+)\/(mediaViewer|video)(?:\/|\?|$)/;
 
-  function viewerInfo(url) {
+  function viewerInfo(url?: string) {
     try {
       const u = new URL(url === undefined ? location.href : url, location.origin);
       const m = u.pathname.match(VIEWER_RE);

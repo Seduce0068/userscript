@@ -1,4 +1,3 @@
-// @ts-nocheck
 (function () {
   'use strict';
 
@@ -288,7 +287,7 @@
     return candidates;
   };
 
-  const loadImage = (url) => new Promise((resolve) => {
+  const loadImage = (url) => new Promise<HTMLImageElement | null>((resolve) => {
     const image = new Image();
     const absolute = new URL(url, location.href);
     if (absolute.origin !== location.origin) {
@@ -389,7 +388,7 @@
     const background = pageBackground();
     const foreground = contrastText(background);
     const label = Array.from(name.trim())[0] || 'P';
-    const manifest = {
+    const manifest: Record<string, any> = {
       id: new URL(location.pathname, location.origin).href,
       name,
       short_name: buildShortName(name),
@@ -526,7 +525,7 @@
     }
   };
 
-  const insertManifest = (manifest, before, replaceLink) => {
+  const insertManifest = (manifest, before, replaceLink?) => {
     try {
       manifestUrl = URL.createObjectURL(new Blob(
         [JSON.stringify(manifest)],
@@ -626,7 +625,7 @@
           if (node.nodeType !== Node.ELEMENT_NODE) continue;
           if (node.tagName !== 'LINK') continue;
           if (ownLinks.has(node)) continue;
-          if (!node.relList || !node.relList.contains('manifest')) {
+          if (!(node as HTMLLinkElement).relList || !(node as HTMLLinkElement).relList.contains('manifest')) {
             continue;
           }
           log('foreign manifest appeared; removing own manifest');
@@ -669,10 +668,10 @@
           if (node.nodeType !== Node.ELEMENT_NODE) continue;
           if (node.tagName !== 'LINK') continue;
           if (ownLinks.has(node)) continue;
-          if (!node.relList || !node.relList.contains('manifest')) {
+          if (!(node as HTMLLinkElement).relList || !(node as HTMLLinkElement).relList.contains('manifest')) {
             continue;
           }
-          log('intercepting foreign manifest', node.href);
+          log('intercepting foreign manifest', (node as HTMLLinkElement).href);
           handleForeignLink(node);
         }
       }
