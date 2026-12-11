@@ -55,8 +55,8 @@ if (fs.existsSync(gistIdFile)) {
         errors.push('@updateURL が scripts/openfilter-gist-id.txt と一致しません');
     }
 }
-if (/github\.com\/Seduce0068\/userscript/.test(updateUrl)) {
-    errors.push('旧リポジトリの更新URLが残っています');
+if (!/^https:\/\/(gist\.githubusercontent\.com|raw\.githubusercontent\.com)\/Seduce0068\//.test(updateUrl)) {
+    errors.push('@updateURL が現行アカウント配下ではありません');
 }
 
 const grants = new Set((meta.grant || []).map((value) => value.trim()));
