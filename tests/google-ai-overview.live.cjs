@@ -7,6 +7,7 @@
 // evaluate_script で実行する（Violentmonkey の実行経路とは別だが、DOM ロジックの実地検証）。
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const profile = process.env.GOOGLE_PROFILE_PATH;
@@ -18,6 +19,7 @@ if (!profile) {
 const root = path.resolve(__dirname, '..');
 const raw = fs.readFileSync(path.join(root, 'google-hide-ai-overview.user.js'), 'utf8');
 const body = raw.replace(/\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==\s*/, '');
+const firefoxPath = process.env.FIREFOX_BIN || path.join(os.homedir(), 'downloads', 'firefox', 'firefox');
 
 const mcp = spawn(
   'npx',
@@ -28,7 +30,7 @@ const mcp = spawn(
     '--viewport',
     '1280x1000',
     '--firefox-path',
-    '/home/user/downloads/firefox/firefox',
+    firefoxPath,
     '--profilePath',
     profile,
   ],

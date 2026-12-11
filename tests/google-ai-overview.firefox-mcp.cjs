@@ -3,11 +3,13 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const fixtureDir = path.join(root, 'tests/fixtures');
 const script = fs.readFileSync(path.join(root, 'google-hide-ai-overview.user.js'), 'utf8');
+const firefoxPath = process.env.FIREFOX_BIN || path.join(os.homedir(), 'downloads', 'firefox', 'firefox');
 
 const server = http.createServer((req, res) => {
   const name = (req.url || '/').split('?')[0].replace(/^\//, '') || 'google-ai-overview.html';
@@ -23,7 +25,7 @@ const server = http.createServer((req, res) => {
 
 const mcp = spawn(
   'npx',
-  ['-y', '@mozilla/firefox-mcp@latest', '--headless', '--viewport', '1280x720', '--firefox-path', '/home/user/downloads/firefox/firefox'],
+  ['-y', '@mozilla/firefox-mcp@latest', '--headless', '--viewport', '1280x720', '--firefox-path', firefoxPath],
   { stdio: ['pipe', 'pipe', 'pipe'] },
 );
 
