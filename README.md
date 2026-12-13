@@ -26,9 +26,8 @@ npm run typecheck
 先頭に付けてルートの配布ファイルへ書き出します。`build:check` は生成物と
 ソースの一致を確認し、`npm test` の先頭で自動実行されます。
 
-移行直後の 4 ファイル（`force-pwa-everywhere` / `nicovideo-mobile-ui` /
-`open-filter` / `x-video-swipe-blocker`）は `@ts-nocheck` 付きで、型注釈を
-段階的に追加する予定です。他の 7 ファイルは型チェック対象です。
+`src/userscripts/` 配下の全 11 ファイルは `@ts-nocheck` なしで
+`npm run typecheck`（`tsc --noEmit`）の型チェック対象です。
 
 ## Violentmonkey の URL からインストール
 
