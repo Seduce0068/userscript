@@ -58,7 +58,6 @@ status: current
 ### 優先度: 中
 
 - [ ] `text-size-adjust:100%` / `overflow-x:hidden` の方針判断
-- [ ] 変更の push 要否を判断（コミット `f3993d9` は未 push）
 - [ ] **GAS 送信方式 GET/POST の UI・実装・文書を統一** —
       根拠 `openFilter.js:552-555,1159,2195-2201` /
       R1-AR, R1-ST, R2-DI, R2-FG, R3-DEP / medium
