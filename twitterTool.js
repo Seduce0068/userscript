@@ -27,31 +27,7 @@
   const MUTED_ACCOUNTS = [
     // ここにミュートしたいアカウントのスクリーンネーム (例: 'example_user') を追加してください
   ];
-  const MUTED_WORDS = [
-    "Song-genics",
-    "\u5C71\u4E0A\u5FB9\u4E5F",
-    "\u5C71\u4E0A\u88AB\u544A",
-    "\u5B89\u500D\u664B\u4E09",
-    "\u5B89\u500D\u5143\u9996\u76F8",
-    "\u5B89\u500D\u6697\u6BBA",
-    "\u5B89\u500D\u9996\u76F8",
-    "\u65E7\u7D71\u4E00\u6559\u4F1A",
-    "\u7D71\u4E00\u6559\u4F1A",
-    "\u30C6\u30ED\u30EA\u30B9\u30C8",
-    "\u5B89\u500D\u9996\u76F8\u6697\u6BBA",
-    "\u5B89\u500D\u5143\u9996\u76F8\u6697\u6BBA",
-    "\u30D5\u30A7\u30DF\u30CB\u30B9\u30C8",
-    "\u30D5\u30A7\u30DF",
-    "\u30ED\u30EA\u30B3\u30F3",
-    "\u30DF\u30B5\u30F3\u30C9\u30EA",
-    "\u30C6\u30ED",
-    "\u30AB\u30EB\u30C8",
-    "\u5B97\u6559\u88AB\u5BB3\u8005",
-    "\u5C71\u4E0A",
-    "\u5B89\u500D",
-    "\u9234\u6728\u30A8\u30A4\u30C8"
-    // ここにミュートしたい単語 (例: 'ミュート対象') を追加してください
-  ];
+  const MUTED_WORDS = [];
   const POST_SELECTOR = '[data-testid="cellInnerDiv"], article[data-testid="tweet"]';
   function checkAndMutePost(postElement) {
     if (!postElement) return;
