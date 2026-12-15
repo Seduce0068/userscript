@@ -6,7 +6,7 @@
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/Force%20PWA%20Everywhere.js
 // @description  PWA manifestを動的に注入し、ユーザー操作でインストールプロンプトを表示します。
 // @author       Seduce0068
-// @license      MIT
+// @license      AGPL-3.0-or-later
 // @homepageURL  https://github.com/Seduce0068/userscript
 // @supportURL   https://github.com/Seduce0068/userscript/issues
 // @match        *://*/*
