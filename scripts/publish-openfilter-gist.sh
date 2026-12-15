@@ -15,6 +15,8 @@ fi
 node --check openFilter.js
 node tests/check-userscript.mjs
 
+npm run typecheck && npm run build:check
+
 gh gist edit "$gist_id" --filename openFilter.user.js openFilter.js
 
 owner="$(gh api user --jq .login)"
