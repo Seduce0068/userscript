@@ -1,6 +1,6 @@
 // ==UserScript==
-// @name         C
-// @namespace    https://example.com/
+// @name         Android DevTools & Hardened Log Export
+// @namespace    https://github.com/Seduce0068/userscript
 // @version      1.5.1
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
