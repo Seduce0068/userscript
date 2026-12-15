@@ -2,8 +2,8 @@
 // @name         Open Filter
 // @namespace    open-filter
 // @version      3.9.3
-// @updateURL    https://gist.githubusercontent.com/Seduce0068/8f7ecc7cd0c8728250880f29928eb35f/raw/openFilter.user.js
-// @downloadURL  https://gist.githubusercontent.com/Seduce0068/8f7ecc7cd0c8728250880f29928eb35f/raw/openFilter.user.js
+// @updateURL    https://raw.githubusercontent.com/Seduce0068/userscript/82df3a95a0b1041d84d90f5c87ac86f620b31dcc/openFilter.js
+// @downloadURL  https://raw.githubusercontent.com/Seduce0068/userscript/82df3a95a0b1041d84d90f5c87ac86f620b31dcc/openFilter.js
 // @description  任意のサイトで使える汎用コンテンツフィルター。ページごとにルールを保存し、要素選択・テキスト/属性/正規表現/子要素数/CSSで非表示にします。
 // @author       opencode
 // @match        *://*/*
@@ -13,6 +13,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
+// @grant        GM_info
 // @connect      api.github.com
 // @connect      gist.githubusercontent.com
 // @connect      script.google.com
@@ -27,6 +28,7 @@
   const STORAGE_KEY = "open_filter_state_v3";
   const SYNC_TOKEN_KEY = "open_filter_gist_token";
   const SYNC_GAS_KEY = "open_filter_gas_key";
+  const SECRET_KEYS = [SYNC_TOKEN_KEY, SYNC_GAS_KEY];
   const BACKUP_LATEST_KEY = "open_filter_backup_latest";
   const BACKUP_PREVIOUS_KEY = "open_filter_backup_previous";
   const HOST_ID = "open-filter-root";
@@ -59,6 +61,7 @@
           const value2 = GM_getValue(key, null);
           return value2 == null ? fallback : value2;
         }
+        if (SECRET_KEYS.includes(key)) return fallback;
         const value = localStorage.getItem(key);
         return value == null ? fallback : value;
       } catch (error) {
@@ -70,6 +73,7 @@
         if (typeof GM_getValue === "function") {
           return { ok: true, value: GM_getValue(key, null) };
         }
+        if (SECRET_KEYS.includes(key)) return { ok: false, error: new Error("secret keys require GM storage") };
         return { ok: true, value: localStorage.getItem(key) };
       } catch (error) {
         return { ok: false, error };
@@ -80,6 +84,10 @@
         if (typeof GM_setValue === "function") {
           GM_setValue(key, value);
           return true;
+        }
+        if (SECRET_KEYS.includes(key)) {
+          console.warn("[Open Filter] secret keys require GM storage");
+          return false;
         }
         localStorage.setItem(key, value);
         return true;
