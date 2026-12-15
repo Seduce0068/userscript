@@ -2,7 +2,7 @@
 
 // @name     twitterTool
 
-// @namespace    http://tampermonkey.net/
+// @namespace    https://github.com/Seduce0068/userscript
 
 // @version      1.1
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/twitterTool.js

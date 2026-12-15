@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Global Font Changer
-// @namespace    http://tampermonkey.net/
+// @namespace    https://github.com/Seduce0068/userscript
 // @version      1.4
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/globalfontchangeer-2.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/globalfontchangeer-2.js
