@@ -94,7 +94,7 @@
 
                         const screenName = hrefParts[1].toLowerCase();
 
-                        if (MUTED_ACCOUNTS.includes(screenName)) {
+                        if (MUTED_ACCOUNTS.some((acc) => typeof acc === 'string' && acc.replace(/^@/, '').trim().toLowerCase() === screenName)) {
 
                             shouldMute = true;
 
@@ -128,7 +128,9 @@
 
             for (const word of MUTED_WORDS) {
 
-                if (normalizedText.includes(word.toLowerCase())) {
+                const normalizedWord = typeof word === 'string' ? word.trim().toLowerCase() : '';
+
+                if (normalizedWord && normalizedText.includes(normalizedWord)) {
 
                     shouldMute = true;
 
@@ -234,7 +236,9 @@
 
     // スクリプトの開始
 
-    window.addEventListener('load', () => {
+    function startMuting() {
+
+        if (!document.body) return;
 
         // 初回ロード時に既存のポストを処理
 
@@ -244,7 +248,17 @@
 
         observeNewPosts();
 
-    });
+    }
+
+    if (document.readyState === 'complete') {
+
+        startMuting();
+
+    } else {
+
+        window.addEventListener('load', startMuting, { once: true });
+
+    }
 
     // SPA (Single Page Application) におけるページ遷移（URL変更）時にも再実行できるように監視
 
