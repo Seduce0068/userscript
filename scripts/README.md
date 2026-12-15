@@ -14,21 +14,25 @@ generated:
 
 ## 配布先
 
-- Gist: <https://gist.github.com/Seduce0068/e4c597b30b872dc1fb247f1843825009>
+- Gist: <https://gist.github.com/Seduce0068/8f7ecc7cd0c8728250880f29928eb35f>
 - インストール/更新URL:
-  <https://gist.githubusercontent.com/Seduce0068/e4c597b30b872dc1fb247f1843825009/raw/openFilter.user.js>
+  <https://gist.githubusercontent.com/Seduce0068/8f7ecc7cd0c8728250880f29928eb35f/raw/openFilter.user.js>
 
 `openFilter.js` の `@updateURL` / `@downloadURL` は上記raw URLを指しています。ViolentmonkeyはこのURLを定期的に確認し、`@version` が上がっていれば更新します。
 
 ## リリース手順
 
-1. `openFilter.js` を変更する
-2. `@version` と `const VERSION` を同じ値に更新する
-3. テストを実行する
+1. `src/userscripts/open-filter.ts` と `src/userscripts/open-filter.meta.txt` を編集する（生成物の `openFilter.js` は直接編集しない）
+2. メタデータの `@version` と本体の `const VERSION` を同じ値に更新する
+3. ビルドする
+   ```bash
+   npm run build
+   ```
+4. テストを実行する
    ```bash
    npm test
    ```
-4. Gistへ公開する
+5. Gistへ公開する
    ```bash
    scripts/publish-openfilter-gist.sh
    ```
