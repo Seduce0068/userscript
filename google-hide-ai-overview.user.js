@@ -132,7 +132,7 @@
       count += 1;
       const text = norm(node.nodeValue);
       if (!text || text.length > 200) continue;
-      if (!/AI|ai/i.test(text)) continue;
+      if (!/AI|KI|IA/i.test(text)) continue;
       if (!isAIOverviewText(text)) continue;
       const parent = node.parentElement;
       if (parent && !found.includes(parent)) found.push(parent);
