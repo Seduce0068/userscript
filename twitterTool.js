@@ -45,7 +45,7 @@
           const hrefParts = href.split("/");
           if (hrefParts.length === 2 && hrefParts[1].length > 0) {
             const screenName = hrefParts[1].toLowerCase();
-            if (MUTED_ACCOUNTS.includes(screenName)) {
+            if (MUTED_ACCOUNTS.some((acc) => typeof acc === "string" && acc.replace(/^@/, "").trim().toLowerCase() === screenName)) {
               shouldMute = true;
               muteReason = `\u30A2\u30AB\u30A6\u30F3\u30C8: @${screenName}`;
               break;
@@ -60,7 +60,8 @@
       const postText = postElement.innerText || "";
       const normalizedText = postText.toLowerCase();
       for (const word of MUTED_WORDS) {
-        if (normalizedText.includes(word.toLowerCase())) {
+        const normalizedWord = typeof word === "string" ? word.trim().toLowerCase() : "";
+        if (normalizedWord && normalizedText.includes(normalizedWord)) {
           shouldMute = true;
           muteReason = `\u5358\u8A9E: "${word}"`;
           break;
@@ -96,10 +97,16 @@
     });
     observer.observe(targetNode, config);
   }
-  window.addEventListener("load", () => {
+  function startMuting() {
+    if (!document.body) return;
     muteExistingPosts();
     observeNewPosts();
-  });
+  }
+  if (document.readyState === "complete") {
+    startMuting();
+  } else {
+    window.addEventListener("load", startMuting, { once: true });
+  }
   let lastUrl = location.href;
   new MutationObserver(() => {
     const url = location.href;
