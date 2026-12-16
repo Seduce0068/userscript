@@ -1,0 +1,13 @@
+// ==UserScript==
+// @name         Gemini: safe allowlist auto-approve for pc-cli DSH dispatch
+// @namespace    https://github.com/Seduce0068
+// @version      0.1.0
+// @description  Gemini Task の確認カードのうち、安全な単一 pc-cli call pc.dsh_run_start コマンドだけを厳格ホワイトリストで自動許可する（それ以外は手動確認のまま）。
+// @author       Seduce0068 + gemini
+// @match        https://gemini.google.com/*
+// @grant        none
+// @run-at       document-idle
+// @noframes
+// @updateURL    https://github.com/Seduce0068/userscript/raw/master/gemini-safe-auto-approve.user.js
+// @downloadURL  https://github.com/Seduce0068/userscript/raw/master/gemini-safe-auto-approve.user.js
+// ==/UserScript==
