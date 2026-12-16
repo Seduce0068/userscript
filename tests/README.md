@@ -21,6 +21,8 @@ generated:
 - `check-gas.mjs`: `gas/Code.gs` の構文・`doGet`/`doPost`・マニフェストの検証
 - `check-gemini-task.mjs`: `gemini-default-task.user.js` のメタデータ・構文・
   必須実装の静的検証
+- `check-gemini-safe-auto-approve.mjs`: `gemini-safe-auto-approve.user.js` の
+  確認カード境界・可視性・再検証・誤爆防止の DOM テスト
 - `check-google-ai-overview.mjs`: `google-hide-ai-overview.user.js` の
   メタデータ・構文・必須実装の静的検証
 - `run.cjs`: 歯車UI、ピッカー、ルール、エクスポートなどの機能回帰
@@ -61,7 +63,8 @@ npm run test:nicovideo
   経過時間を条件にして待ちます。
 - 判定が 1 件も無い場合と、FAIL が 1 件以上ある場合は終了コード 1 にします。
 - 静的チェック（`check-userscript.mjs` / `check-gas.mjs` /
-  `check-gemini-task.mjs` / `check-google-ai-overview.mjs` /
+  `check-gemini-task.mjs` / `check-gemini-safe-auto-approve.mjs` /
+  `check-google-ai-overview.mjs` /
   `check-nicovideo.mjs`）はブラウザを使いません。
 - スクリーンショットはOSの一時ディレクトリ（`openfilter-tests`）へ保存します。
 - 実機Violentmonkey固有の挙動（CSP下の`GM_addStyle`、注入モード）はこのテストの対象外です。
