@@ -13,6 +13,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
+// @grant        GM_info
 // @connect      api.github.com
 // @connect      gist.githubusercontent.com
 // @connect      script.google.com

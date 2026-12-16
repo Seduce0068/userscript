@@ -4,8 +4,8 @@
 // @version      0.3.0
 // @description  Google 検索結果の「AI による概要」ブロックを、見出し・本文・「もっと見る」まで含めて非表示にする。
 // @author       Seduce0068 + opencode
-// @match        *://www.google.com/search*
-// @match        *://www.google.co.jp/search*
+// @match        https://www.google.com/search*
+// @match        https://www.google.co.jp/search*
 // @grant        none
 // @run-at       document-start
 // @noframes
