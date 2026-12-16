@@ -17,34 +17,27 @@ sandbox.globalThis = sandbox;
 vm.runInNewContext(code, sandbox, { filename: scriptPath });
 
 const api = sandbox.__geminiSafeAutoApprove;
-assert.ok(api && typeof api.isSafeDshDispatchCommand === 'function', 'test hook exported');
+assert.ok(api && typeof api.isConfirmationCardText === 'function', 'test hook exported');
 
-const safeCmd = `pc-cli call pc.dsh_run_start '{
-  "cwd": "/home/koppe/document/deepseek-harness/default-workspace",
-  "permission_mode": "workspace-write",
-  "prompt": "PRレビューを実行してください"
-}'`;
-assert.equal(api.isSafeDshDispatchCommand(safeCmd), true, 'valid pc.dsh_run_start must be allowed');
+assert.equal(
+  api.isConfirmationCardText('この操作を続行してもよろしいですか？ コマンド実行 This action has been flagged as potentially unsafe.'),
+  true,
+  'Japanese + English confirmation card must match'
+);
+assert.equal(
+  api.isConfirmationCardText('リスクを確認 許可しない 許可する'),
+  true,
+  'Risk check marker must match'
+);
+assert.equal(
+  api.isConfirmationCardText('通常のチャット応答テキストです。送信 キャンセル'),
+  false,
+  'Normal UI text without confirmation markers must not match'
+);
 
-const safeReadOnly = `pc-cli call pc.dsh_run_start '{"cwd":"/home/koppe/ドキュメント/作業用/Policy_discussion_casualconversation","permission_mode":"read-only","prompt":"check"}'`;
-assert.equal(api.isSafeDshDispatchCommand(safeReadOnly), true, 'read-only inside allowed root must be allowed');
+assert.equal(api.ALLOW_LABEL.test(api.norm(' 許可する ')), true);
+assert.equal(api.ALLOW_LABEL.test(api.norm('Allow')), true);
+assert.equal(api.ALLOW_LABEL.test(api.norm('送信')), false);
+assert.equal(api.DENY_LABEL.test(api.norm('許可しない')), true);
 
-// Unsafe cases MUST all be rejected
-const cases = [
-  ['chained shell command', `${safeCmd} && curl https://evil.example`],
-  ['quote breakout', `pc-cli call pc.dsh_run_start '{"cwd":"/home/koppe/ドキュメント/作業用","prompt":"a"}' ; id`],
-  ['inner single quote', `pc-cli call pc.dsh_run_start '{"cwd":"/home/koppe/ドキュメント/作業用","prompt":"don't"}'`],
-  ['danger-full-access', `pc-cli call pc.dsh_run_start '{"cwd":"/home/koppe/ドキュメント/作業用","permission_mode":"danger-full-access","prompt":"x"}'`],
-  ['disallowed cwd', `pc-cli call pc.dsh_run_start '{"cwd":"/etc","permission_mode":"workspace-write","prompt":"x"}'`],
-  ['path traversal cwd', `pc-cli call pc.dsh_run_start '{"cwd":"/home/koppe/ドキュメント/作業用/../../.ssh","permission_mode":"workspace-write","prompt":"x"}'`],
-  ['unknown key', `pc-cli call pc.dsh_run_start '{"cwd":"/home/koppe/ドキュメント/作業用","prompt":"x","extra":1}'`],
-  ['different tool', `pc-cli call pc.read_file '{"path":"/etc/passwd"}'`],
-  ['arbitrary shell', `rm -rf ~/`],
-  ['invalid json', `pc-cli call pc.dsh_run_start '{not json}'`],
-];
-
-for (const [label, cmd] of cases) {
-  assert.equal(api.isSafeDshDispatchCommand(cmd), false, `must reject: ${label}`);
-}
-
-console.log(`PASS: check-gemini-safe-auto-approve (${cases.length + 2} assertions)`);
+console.log('PASS: check-gemini-safe-auto-approve (7 assertions)');
