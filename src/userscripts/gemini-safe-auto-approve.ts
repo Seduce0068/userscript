@@ -1,0 +1,141 @@
+(function () {
+  'use strict';
+
+  const DEBUG = false;
+  const ALLOW_LABEL = /^(許可する|allow|approve|continue)$/i;
+  const DENY_LABEL = /^(許可しない|deny|reject|cancel|don't allow)$/i;
+  const SETTLE_DELAY_MS = 500;
+  const MAX_ANCESTOR_DEPTH = 4;
+  const MAX_CARD_BUTTONS = 6;
+  const MAX_CARD_TEXT_LENGTH = 2000;
+
+  const CONFIRMATION_MARKERS = [
+    'この操作を続行してもよろしいですか',
+    'potentially unsafe',
+    'リスクを確認',
+  ];
+
+  const logDebug = (...args: unknown[]): void => {
+    if (DEBUG) {
+      console.info('[gemini-safe-auto-approve]', ...args);
+    }
+  };
+
+  const norm = (value: string | null | undefined): string =>
+    (value || '').replace(/\s+/g, ' ').trim();
+
+  const isConfirmationCardText = (text: string): boolean => {
+    const normalized = norm(text);
+    if (!normalized || normalized.length > MAX_CARD_TEXT_LENGTH) return false;
+    const lower = normalized.toLowerCase();
+    return CONFIRMATION_MARKERS.some((marker) => lower.includes(marker.toLowerCase()));
+  };
+
+  const isElementVisible = (el: Element): boolean => {
+    let cur: Element | null = el;
+    while (cur) {
+      if (cur.hasAttribute('hidden') || cur.hasAttribute('inert')) return false;
+      if (cur.getAttribute('aria-hidden') === 'true') return false;
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      if (cur === el && style.pointerEvents === 'none') return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  };
+
+  const isClickableButton = (btn: Element): btn is HTMLElement => {
+    if (!(btn instanceof HTMLElement)) return false;
+    if (btn.hasAttribute('disabled') || btn.getAttribute('aria-disabled') === 'true') {
+      return false;
+    }
+    return isElementVisible(btn);
+  };
+
+  const extractNonButtonText = (card: Element, buttons: Element[]): string => {
+    const buttonTexts = new Set(buttons.map((b) => norm(b.textContent)).filter(Boolean));
+    const raw = norm(card.textContent);
+    if (!raw) return '';
+    let stripped = raw;
+    for (const label of buttonTexts) {
+      stripped = stripped.split(label).join(' ');
+    }
+    return norm(stripped);
+  };
+
+  const isValidConfirmationContainer = (container: Element, allowBtn: Element): boolean => {
+    if (!isElementVisible(container)) return false;
+    const buttons = Array.from(container.querySelectorAll('button, [role="button"]'));
+    if (buttons.length < 2 || buttons.length > MAX_CARD_BUTTONS) return false;
+    const hasDeny = buttons.some(
+      (b) => b !== allowBtn && isClickableButton(b) && DENY_LABEL.test(norm(b.textContent))
+    );
+    if (!hasDeny) return false;
+    const bodyText = extractNonButtonText(container, buttons);
+    return isConfirmationCardText(bodyText);
+  };
+
+  /**
+   * 誤爆防止のため、まず role="dialog" / role="alertdialog" / dialog 境界を確認し、
+   * なければ allowBtn の直近祖先（最大 4 階層、ボタン数・文字数上限あり）から
+   * 許可/拒否ボタンペアと確認文言（ボタン文字除外後）が一致する最小共通祖先のみを対象とする。
+   */
+  const findConfirmationCard = (allowBtn: Element): Element | null => {
+    const dialog = allowBtn.closest('[role="dialog"], [role="alertdialog"], dialog');
+    if (dialog) {
+      return isValidConfirmationContainer(dialog, allowBtn) ? dialog : null;
+    }
+
+    let cur: Element | null = allowBtn.parentElement;
+    for (let i = 0; cur && i < MAX_ANCESTOR_DEPTH; i += 1, cur = cur.parentElement) {
+      if (isValidConfirmationContainer(cur, allowBtn)) {
+        return cur;
+      }
+    }
+    return null;
+  };
+
+  const handledButtons = new WeakSet<Element>();
+  const pendingButtons = new WeakSet<Element>();
+
+  const scan = (): void => {
+    const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
+    for (const btn of buttons) {
+      if (handledButtons.has(btn) || pendingButtons.has(btn)) continue;
+      if (!ALLOW_LABEL.test(norm(btn.textContent))) continue;
+      if (!isClickableButton(btn)) continue;
+
+      const card = findConfirmationCard(btn);
+      if (!card) continue;
+
+      pendingButtons.add(btn);
+      window.setTimeout(() => {
+        pendingButtons.delete(btn);
+        if (handledButtons.has(btn) || !btn.isConnected || !isClickableButton(btn)) return;
+        // 500ms 待機後のクリック直前にもカード境界とペアを再検証する
+        if (!findConfirmationCard(btn)) return;
+        handledButtons.add(btn);
+        logDebug('Auto-approving Gemini confirmation card');
+        btn.click();
+      }, SETTLE_DELAY_MS);
+    }
+  };
+
+  let timer: number | null = null;
+  const scheduleScan = (): void => {
+    if (timer !== null) return;
+    timer = window.setTimeout(() => {
+      timer = null;
+      scan();
+    }, 150);
+  };
+
+  const observer = new MutationObserver(scheduleScan);
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'aria-hidden', 'inert', 'style', 'class'],
+  });
+  scheduleScan();
+})();

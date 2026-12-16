@@ -26,7 +26,7 @@ npm run typecheck
 先頭に付けてルートの配布ファイルへ書き出します。`build:check` は生成物と
 ソースの一致を確認し、`npm test` の先頭で自動実行されます。
 
-`src/userscripts/` 配下の全 11 ファイルは `@ts-nocheck` なしで
+`src/userscripts/` 配下の全 12 ファイルは `@ts-nocheck` なしで
 `npm run typecheck`（`tsc --noEmit`）の型チェック対象です。
 
 ## Violentmonkey の URL からインストール
@@ -58,6 +58,7 @@ https://raw.githubusercontent.com/Seduce0068/userscript/master/x-video-swipe-blo
 https://raw.githubusercontent.com/Seduce0068/userscript/master/youtube-shorts-blocker.user.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/nicovideo-shorts-blocker.user.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/gemini-default-task.user.js
+https://raw.githubusercontent.com/Seduce0068/userscript/master/gemini-safe-auto-approve.user.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/google-hide-ai-overview.user.js
 ```
 
