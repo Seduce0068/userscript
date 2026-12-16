@@ -43,13 +43,13 @@ https://raw.githubusercontent.com/Seduce0068/userscript/master/nicovideo-mobile-
 メタデータの `@downloadURL` は `github.com/.../raw/master/...` 形式で
 302 リダイレクトを経由する。上記の `raw.githubusercontent.com` 直接の
 URL の方が更新チェックが安定するため推奨する。両方とも最新版
-（`@version 1.3.3`）を返すことを確認済み。
+（`@version 1.3.17`）を返すことを確認済み。
 
 ## 他のスクリプト
 
 ```text
 https://raw.githubusercontent.com/Seduce0068/userscript/master/openFilter.js
-https://gist.githubusercontent.com/Seduce0068/e4c597b30b872dc1fb247f1843825009/raw/openFilter.user.js
+https://gist.githubusercontent.com/Seduce0068/8f7ecc7cd0c8728250880f29928eb35f/raw/openFilter.user.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/Force%20PWA%20Everywhere.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
 https://raw.githubusercontent.com/Seduce0068/userscript/master/globalfontchangeer-2.js
