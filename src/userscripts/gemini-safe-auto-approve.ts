@@ -6,7 +6,7 @@
   const DENY_LABEL = /^(許可しない|deny|reject|cancel|don't allow)$/i;
   const SETTLE_DELAY_MS = 500;
   const MAX_ANCESTOR_DEPTH = 4;
-  const MAX_CARD_BUTTONS = 6;
+  const MAX_CARD_BUTTONS = 8;
   const MAX_CARD_TEXT_LENGTH = 2000;
 
   const CONFIRMATION_MARKERS = [
@@ -52,13 +52,33 @@
     return isElementVisible(btn);
   };
 
+  /**
+   * ボタン文言とコードブロック（pre/code）を除いたカード本文を返す。
+   * 長大なスクリプト本文で MAX_CARD_TEXT_LENGTH を超過する誤拒否や、
+   * スクリプト内の文字列による誤一致を防ぐ。
+   */
   const extractNonButtonText = (card: Element, buttons: Element[]): string => {
-    const buttonTexts = new Set(buttons.map((b) => norm(b.textContent)).filter(Boolean));
-    const raw = norm(card.textContent);
-    if (!raw) return '';
-    let stripped = raw;
-    for (const label of buttonTexts) {
-      stripped = stripped.split(label).join(' ');
+    if (typeof card.cloneNode === 'function') {
+      const clone = card.cloneNode(true) as Element;
+      for (const el of Array.from(clone.querySelectorAll('button, [role="button"], pre, code'))) {
+        el.remove();
+      }
+      return norm(clone.textContent);
+    }
+
+    const excluded = new Set<string>();
+    for (const b of buttons) {
+      const label = norm(b.textContent);
+      if (label) excluded.add(label);
+    }
+    for (const codeEl of Array.from(card.querySelectorAll('pre, code'))) {
+      const codeText = norm(codeEl.textContent);
+      if (codeText) excluded.add(codeText);
+    }
+    let stripped = norm(card.textContent);
+    if (!stripped) return '';
+    for (const item of excluded) {
+      stripped = stripped.split(item).join(' ');
     }
     return norm(stripped);
   };
@@ -78,7 +98,7 @@
   /**
    * 誤爆防止のため、まず role="dialog" / role="alertdialog" / dialog 境界を確認し、
    * なければ allowBtn の直近祖先（最大 4 階層、ボタン数・文字数上限あり）から
-   * 許可/拒否ボタンペアと確認文言（ボタン文字除外後）が一致する最小共通祖先のみを対象とする。
+   * 許可/拒否ボタンペアと確認文言（ボタン文字・コードブロック除外後）が一致する最小共通祖先のみを対象とする。
    */
   const findConfirmationCard = (allowBtn: Element): Element | null => {
     const dialog = allowBtn.closest('[role="dialog"], [role="alertdialog"], dialog');
