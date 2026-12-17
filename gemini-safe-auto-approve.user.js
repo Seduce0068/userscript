@@ -65,7 +65,7 @@
       }
       return norm(clone.textContent);
     }
-    const excluded = new Set();
+    const excluded = /* @__PURE__ */ new Set();
     for (const b of buttons) {
       const label = norm(b.textContent);
       if (label) excluded.add(label);
