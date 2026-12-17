@@ -133,19 +133,20 @@
     }, 1e3);
   }
   function handleAddedNode(node) {
-    if (!node || node.nodeType !== 1) return;
-    if (node.matches && node.matches(POST_SELECTOR)) {
+    if (!(node instanceof Element)) return;
+    if (node.matches(POST_SELECTOR)) {
       checkAndMutePost(node);
       return;
     }
-    const parentContainer = typeof node.closest === "function" ? node.closest(POST_SELECTOR) : null;
+    const parentContainer = node.closest(POST_SELECTOR);
     if (parentContainer) {
+      if (parentContainer.hasAttribute("data-muted-signature")) {
+        parentContainer.removeAttribute("data-muted-signature");
+      }
       checkAndMutePost(parentContainer);
       return;
     }
-    if (node.querySelectorAll) {
-      node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
-    }
+    node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
   }
   function observeNewPosts() {
     const targetNode = document.body;

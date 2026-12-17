@@ -171,20 +171,22 @@
     }
 
     function handleAddedNode(node) {
-        if (!node || node.nodeType !== 1) return;
-        if (node.matches && node.matches(POST_SELECTOR)) {
+        if (!(node instanceof Element)) return;
+        if (node.matches(POST_SELECTOR)) {
             checkAndMutePost(node);
             return;
         }
         // 既存セル内部へ非同期に追加された子要素の場合も親コンテナを再評価する
-        const parentContainer = typeof node.closest === 'function' ? node.closest(POST_SELECTOR) : null;
+        const parentContainer = node.closest(POST_SELECTOR);
         if (parentContainer) {
+            // 本文spanなどが既存の空ポスト枠へ後から追加された場合も再判定する
+            if (parentContainer.hasAttribute('data-muted-signature')) {
+                parentContainer.removeAttribute('data-muted-signature');
+            }
             checkAndMutePost(parentContainer);
             return;
         }
-        if (node.querySelectorAll) {
-            node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
-        }
+        node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
     }
 
     function observeNewPosts() {
