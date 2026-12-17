@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         X Video Swipe Blocker (Browser/PWA)
 // @namespace    https://github.com/Seduce0068
-// @version      1.0.2
+// @version      1.0.3
 // @description  X（Twitter）の動画ビューア（/mediaViewer）で、縦スワイプ・ホイール・矢印キーによる次の動画への連続遷移を遮断する。画像ビューアには影響しない。タップ、横スワイプ、ビューアを閉じる操作はそのまま使える。
 // @author       Seduce0068 + Muse
+// @match        https://x.com/*
 // @match        https://*.x.com/*
+// @match        https://twitter.com/*
 // @match        https://*.twitter.com/*
 // @grant        none
 // @run-at       document-start
