@@ -1,11 +1,21 @@
 // ==UserScript==
 // @name         Android DevTools & Hardened Log Export
 // @namespace    https://github.com/Seduce0068/userscript
-// @version      1.5.1
+// @version      1.5.2
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
 // @description  Hardened log export and diagnostic report.
 // @match        *://*/*
+// @exclude      https://accounts.google.com/*
+// @exclude      https://login.microsoftonline.com/*
+// @exclude      https://appleid.apple.com/*
+// @exclude      https://idmsa.apple.com/*
+// @exclude      https://vault.bitwarden.com/*
+// @exclude      https://*.1password.com/*
+// @exclude      https://*.stripe.com/*
+// @exclude      https://*.paypal.com/*
+// @exclude      https://github.com/login*
+// @exclude      https://github.com/sessions/*
 // @noframes
 // @grant        GM_info
 // @grant        GM_download

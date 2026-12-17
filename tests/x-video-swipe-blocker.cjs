@@ -122,7 +122,7 @@ async function events(page) {
 
 async function main() {
   if (!OVERRIDE) {
-    assert.match(USER_SCRIPT, /@version\s+1\.0\.2/);
+    assert.match(USER_SCRIPT, /@version\s+1\.0\.3/);
     assert.match(USER_SCRIPT, /mediaViewer/);
   }
 

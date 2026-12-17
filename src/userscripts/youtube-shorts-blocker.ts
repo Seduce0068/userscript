@@ -74,13 +74,26 @@
   });
 
   // Shortsリンクのクリックを捕捉し、通常再生に飛ばす（SPA内のクリック対策）
+  const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com']);
+
   document.addEventListener(
     'click',
     (e) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+        return;
+      }
       if (!(e.target instanceof Element)) return;
       const a = e.target.closest('a[href^="/shorts/"], a[href*="youtube.com/shorts/"]');
       if (!a) return;
-      const target = shortsWatchUrl(a.href);
+      let target = null;
+      try {
+        const url = new URL(a.href, location.origin);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') return;
+        if (!YOUTUBE_HOSTS.has(url.hostname)) return;
+        target = shortsWatchUrl(url.href);
+      } catch (_) {
+        return;
+      }
       if (target) {
         e.preventDefault();
         e.stopPropagation();

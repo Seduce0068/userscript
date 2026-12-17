@@ -58,6 +58,17 @@ for (const needle of [
   if (!text.includes(needle)) errors.push('必須の実装がありません: ' + needle);
 }
 
+
+const prefilterMatch = text.match(/if \(!(\/[^/]+\/i)\.test\(text\)\) continue;/);
+if (!prefilterMatch) {
+  errors.push('findTextMarkers の事前フィルタが見つかりません');
+} else {
+  const prefilter = vm.runInNewContext(prefilterMatch[1]);
+  for (const sample of ['AI による概要', 'AI Overview', 'KI-Übersicht', 'Aperçu IA', 'Vista general de IA', 'Panoramica IA', 'Resumen con IA']) {
+    if (!prefilter.test(sample)) errors.push('事前フィルタが対象ロケールを取りこぼします: ' + sample);
+  }
+}
+
 if (errors.length) {
   console.error('google-hide-ai-overview: FAIL');
   for (const error of errors) console.error(' - ' + error);

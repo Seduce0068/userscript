@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini: auto-approve task confirmation cards
 // @namespace    https://github.com/Seduce0068
-// @version      0.2.1
+// @version      0.2.2
 // @description  Gemini Task の確認ダイアログ／確認カード（許可・拒否ボタンペア＋確認文言を含む限定境界）を自動押下する。コマンド内容の個別フィルタは行わない。
 // @author       Seduce0068 + gemini
 // @match        https://gemini.google.com/*
@@ -19,7 +19,7 @@
   const DENY_LABEL = /^(許可しない|deny|reject|cancel|don't allow)$/i;
   const SETTLE_DELAY_MS = 500;
   const MAX_ANCESTOR_DEPTH = 4;
-  const MAX_CARD_BUTTONS = 6;
+  const MAX_CARD_BUTTONS = 8;
   const MAX_CARD_TEXT_LENGTH = 2e3;
   const CONFIRMATION_MARKERS = [
     "\u3053\u306E\u64CD\u4F5C\u3092\u7D9A\u884C\u3057\u3066\u3082\u3088\u308D\u3057\u3044\u3067\u3059\u304B",
@@ -58,12 +58,26 @@
     return isElementVisible(btn);
   };
   const extractNonButtonText = (card, buttons) => {
-    const buttonTexts = new Set(buttons.map((b) => norm(b.textContent)).filter(Boolean));
-    const raw = norm(card.textContent);
-    if (!raw) return "";
-    let stripped = raw;
-    for (const label of buttonTexts) {
-      stripped = stripped.split(label).join(" ");
+    if (typeof card.cloneNode === "function") {
+      const clone = card.cloneNode(true);
+      for (const el of Array.from(clone.querySelectorAll('button, [role="button"], pre, code'))) {
+        el.remove();
+      }
+      return norm(clone.textContent);
+    }
+    const excluded = /* @__PURE__ */ new Set();
+    for (const b of buttons) {
+      const label = norm(b.textContent);
+      if (label) excluded.add(label);
+    }
+    for (const codeEl of Array.from(card.querySelectorAll("pre, code"))) {
+      const codeText = norm(codeEl.textContent);
+      if (codeText) excluded.add(codeText);
+    }
+    let stripped = norm(card.textContent);
+    if (!stripped) return "";
+    for (const item of excluded) {
+      stripped = stripped.split(item).join(" ");
     }
     return norm(stripped);
   };

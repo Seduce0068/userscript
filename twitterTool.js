@@ -28,77 +28,142 @@
     // ここにミュートしたいアカウントのスクリーンネーム (例: 'example_user') を追加してください
   ];
   const MUTED_WORDS = [];
-  const POST_SELECTOR = '[data-testid="cellInnerDiv"], article[data-testid="tweet"]';
+  const DEBUG_LOG = false;
+  const CELL_SELECTOR = '[data-testid="cellInnerDiv"]';
+  const TWEET_SELECTOR = 'article[data-testid="tweet"]';
+  const POST_SELECTOR = `${CELL_SELECTOR}, ${TWEET_SELECTOR}`;
+  const normalizedMutedAccounts = new Set(
+    MUTED_ACCOUNTS.filter((acc) => typeof acc === "string").map((acc) => acc.replace(/^@/, "").trim().toLowerCase()).filter((acc) => acc.length > 0)
+  );
+  const normalizedMutedWords = MUTED_WORDS.filter((word) => typeof word === "string").map((word) => ({ raw: word, normalized: word.trim().toLowerCase() })).filter((entry) => entry.normalized.length > 0);
+  const hasRules = normalizedMutedAccounts.size > 0 || normalizedMutedWords.length > 0;
+  function resolvePostContainer(element) {
+    if (!element || typeof element.matches !== "function") return null;
+    if (element.matches(CELL_SELECTOR)) return element;
+    if (element.matches(TWEET_SELECTOR)) {
+      return typeof element.closest === "function" && element.closest(CELL_SELECTOR) || element;
+    }
+    return null;
+  }
+  function getPostSignature(container) {
+    const tweet = container.matches && container.matches(TWEET_SELECTOR) ? container : container.querySelector ? container.querySelector(TWEET_SELECTOR) : null;
+    if (!tweet) return "";
+    const statusLink = tweet.querySelector ? tweet.querySelector('a[href*="/status/"]') : null;
+    const statusHref = statusLink ? statusLink.getAttribute("href") : "";
+    if (statusHref) {
+      return statusHref.split(/[?#]/, 1)[0];
+    }
+    const text = (tweet.textContent || "").trim();
+    return text ? `text:${text.slice(0, 64)}` : "";
+  }
+  function extractScreenName(href) {
+    if (!href || !href.startsWith("/")) return "";
+    const pathOnly = href.split(/[?#]/, 1)[0];
+    const parts = pathOnly.split("/");
+    if (parts.length === 2 && parts[1].length > 0) {
+      return parts[1].toLowerCase();
+    }
+    return "";
+  }
   function checkAndMutePost(postElement) {
-    if (!postElement) return;
-    if (postElement.getAttribute("data-muted-checked") === "true") {
+    const container = resolvePostContainer(postElement);
+    if (!container) return;
+    const signature = getPostSignature(container);
+    if (!signature) return;
+    if (container.getAttribute("data-muted-signature") === signature) {
       return;
     }
-    postElement.setAttribute("data-muted-checked", "true");
+    container.setAttribute("data-muted-signature", signature);
     let shouldMute = false;
     let muteReason = "";
-    try {
-      const userLinks = postElement.querySelectorAll('a[href^="/"][role="link"]');
-      for (const link of userLinks) {
-        const href = link.getAttribute("href");
-        if (href && href.startsWith("/")) {
-          const hrefParts = href.split("/");
-          if (hrefParts.length === 2 && hrefParts[1].length > 0) {
-            const screenName = hrefParts[1].toLowerCase();
-            if (MUTED_ACCOUNTS.some((acc) => typeof acc === "string" && acc.replace(/^@/, "").trim().toLowerCase() === screenName)) {
-              shouldMute = true;
-              muteReason = `\u30A2\u30AB\u30A6\u30F3\u30C8: @${screenName}`;
-              break;
-            }
+    if (normalizedMutedAccounts.size > 0) {
+      try {
+        const userLinks = container.querySelectorAll('a[href^="/"][role="link"]');
+        for (const link of userLinks) {
+          const screenName = extractScreenName(link.getAttribute("href"));
+          if (screenName && normalizedMutedAccounts.has(screenName)) {
+            shouldMute = true;
+            muteReason = `\u30A2\u30AB\u30A6\u30F3\u30C8: @${screenName}`;
+            break;
           }
         }
+      } catch (e) {
+        if (DEBUG_LOG) {
+          console.error("[X Mute Script] Mute Check (Account) Error:", e);
+        }
       }
-    } catch (e) {
-      console.error("[X Mute Script] Mute Check (Account) Error:", e);
     }
-    if (!shouldMute) {
-      const postText = postElement.innerText || "";
-      const normalizedText = postText.toLowerCase();
-      for (const word of MUTED_WORDS) {
-        const normalizedWord = typeof word === "string" ? word.trim().toLowerCase() : "";
-        if (normalizedWord && normalizedText.includes(normalizedWord)) {
+    if (!shouldMute && normalizedMutedWords.length > 0) {
+      const normalizedText = (container.textContent || "").toLowerCase();
+      for (const entry of normalizedMutedWords) {
+        if (normalizedText.includes(entry.normalized)) {
           shouldMute = true;
-          muteReason = `\u5358\u8A9E: "${word}"`;
+          muteReason = `\u5358\u8A9E: "${entry.raw}"`;
           break;
         }
       }
     }
     if (shouldMute) {
-      console.log(`[X Mute Script] \u30DD\u30B9\u30C8\u3092\u975E\u8868\u793A\u306B\u3057\u307E\u3057\u305F: ${muteReason}`);
-      postElement.style.display = "none";
+      if (DEBUG_LOG) {
+        console.log(`[X Mute Script] \u30DD\u30B9\u30C8\u3092\u975E\u8868\u793A\u306B\u3057\u307E\u3057\u305F: ${muteReason}`);
+      }
+      container.style.display = "none";
+      container.setAttribute("data-muted-hidden", "true");
+    } else if (container.getAttribute("data-muted-hidden") === "true") {
+      container.style.display = "";
+      container.removeAttribute("data-muted-hidden");
     }
   }
   function muteExistingPosts() {
     const posts = document.querySelectorAll(POST_SELECTOR);
     posts.forEach(checkAndMutePost);
   }
+  let lastUrl = location.href;
+  let urlRecheckTimer = null;
+  function handleUrlChange() {
+    const url = location.href;
+    if (url === lastUrl) return;
+    lastUrl = url;
+    if (urlRecheckTimer !== null) {
+      clearTimeout(urlRecheckTimer);
+    }
+    urlRecheckTimer = setTimeout(() => {
+      urlRecheckTimer = null;
+      muteExistingPosts();
+    }, 1e3);
+  }
+  function handleAddedNode(node) {
+    if (!(node instanceof Element)) return;
+    if (node.matches(POST_SELECTOR)) {
+      checkAndMutePost(node);
+      return;
+    }
+    const parentContainer = node.closest(POST_SELECTOR);
+    if (parentContainer) {
+      if (parentContainer.hasAttribute("data-muted-signature")) {
+        parentContainer.removeAttribute("data-muted-signature");
+      }
+      checkAndMutePost(parentContainer);
+      return;
+    }
+    node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
+  }
   function observeNewPosts() {
     const targetNode = document.body;
-    const config = { childList: true, subtree: true };
-    const observer = new MutationObserver((mutationsList, observer2) => {
+    if (!targetNode) return;
+    const observer = new MutationObserver((mutationsList) => {
       for (const mutation of mutationsList) {
         if (mutation.type === "childList") {
-          mutation.addedNodes.forEach((node) => {
-            if (node.nodeType === 1) {
-              if (node.matches && node.matches(POST_SELECTOR)) {
-                checkAndMutePost(node);
-              } else if (node.querySelector) {
-                node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
-              }
-            }
-          });
+          mutation.addedNodes.forEach(handleAddedNode);
         }
       }
+      handleUrlChange();
     });
-    observer.observe(targetNode, config);
+    observer.observe(targetNode, { childList: true, subtree: true });
+    window.addEventListener("popstate", handleUrlChange);
   }
   function startMuting() {
-    if (!document.body) return;
+    if (!hasRules || !document.body) return;
     muteExistingPosts();
     observeNewPosts();
   }
@@ -107,14 +172,4 @@
   } else {
     window.addEventListener("load", startMuting, { once: true });
   }
-  let lastUrl = location.href;
-  new MutationObserver(() => {
-    const url = location.href;
-    if (url !== lastUrl) {
-      lastUrl = url;
-      setTimeout(() => {
-        muteExistingPosts();
-      }, 1e3);
-    }
-  }).observe(document, { subtree: true, childList: true });
 })();

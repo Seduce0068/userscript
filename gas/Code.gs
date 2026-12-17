@@ -39,7 +39,11 @@ function doPost(e) {
             return withLock_(function () {
                 var content = readContent_();
                 if (!content) return error_('no-data');
-                return json_(JSON.parse(content));
+                try {
+                    return json_(JSON.parse(content));
+                } catch (storedParseError) {
+                    return error_('corrupt-data');
+                }
             });
         }
 
@@ -48,6 +52,11 @@ function doPost(e) {
         }
         if (body.content.length > MAX_CONTENT) {
             return error_('too-large');
+        }
+        try {
+            JSON.parse(body.content);
+        } catch (contentParseError) {
+            return error_('invalid-json');
         }
         return withLock_(function () {
             writeContent_(body.content);
