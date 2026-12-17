@@ -581,6 +581,7 @@
     try {
       overridden = await buildOverriddenManifest({ href: sourceUrl });
     } catch (error) {
+      link.href = sourceUrl;
       warn("failed to override manifest", error);
       return;
     }
@@ -593,7 +594,9 @@
       warn("skip: overridden manifest has no icons");
       return;
     }
-    insertManifest(overridden, null, link);
+    if (!insertManifest(overridden, null, link)) {
+      link.href = sourceUrl;
+    }
   };
   const interceptForeignManifest = () => {
     const observer = new MutationObserver((mutations) => {
