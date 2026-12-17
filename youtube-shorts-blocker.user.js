@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Shorts Blocker (Browser/PWA)
 // @namespace    https://github.com/Seduce0068
-// @version      1.0.0
+// @version      1.0.1
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/youtube-shorts-blocker.user.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/youtube-shorts-blocker.user.js
 // @description  YouTube Shortsをブラウザ/PWAで潰す。入口（棚・タブ・下部ナビ）を非表示にし、/shorts/ を開いたら通常再生 /watch?v= に置換する。長尺動画はそのまま使える。
@@ -57,17 +57,24 @@
     updateHistoryFlag();
     redirectIfShorts();
   });
+  const YOUTUBE_HOSTS = /* @__PURE__ */ new Set(["youtube.com", "www.youtube.com", "m.youtube.com"]);
   document.addEventListener(
     "click",
     (e) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+        return;
+      }
       if (!(e.target instanceof Element)) return;
       const a = e.target.closest('a[href^="/shorts/"], a[href*="youtube.com/shorts/"]');
       if (!a) return;
       let id = null;
       try {
-        id = shortsIdFromPath(new URL(a.href, location.origin).pathname);
+        const url = new URL(a.href, location.origin);
+        if (url.protocol !== "https:" && url.protocol !== "http:") return;
+        if (!YOUTUBE_HOSTS.has(url.hostname)) return;
+        id = shortsIdFromPath(url.pathname);
       } catch (_) {
-        id = null;
+        return;
       }
       if (id) {
         e.preventDefault();

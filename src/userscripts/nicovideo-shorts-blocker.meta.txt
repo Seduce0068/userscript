@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NicoNico Shorts Blocker (Browser/PWA)
 // @namespace    https://github.com/Seduce0068
-// @version      1.0.0
+// @version      1.0.1
 // @description  ニコニコショートの専用プレーヤーに入らないようにする。/shorts/<id> を通常の視聴ページ /watch/<id> に置換し、無限スワイプ視聴を成立させない。
 // @author       Seduce0068 + Muse
 // @match        https://www.nicovideo.jp/*
