@@ -20,11 +20,29 @@
     return m ? m[1] : null;
   }
 
+  function shortsWatchUrl(urlLike) {
+    let parsed;
+    try {
+      parsed = new URL(urlLike, location.origin);
+    } catch (_) {
+      return null;
+    }
+    const id = shortsIdFromPath(parsed.pathname);
+    if (!id) return null;
+    const params = new URLSearchParams();
+    params.set('v', id);
+    for (const key of ['t', 'list']) {
+      const value = parsed.searchParams.get(key);
+      if (value) params.set(key, value);
+    }
+    return '/watch?' + params.toString() + (parsed.hash || '');
+  }
+
   function redirectIfShorts() {
-    const id = shortsIdFromPath(location.pathname);
-    if (id) {
-      log('redirect', location.pathname, '->', '/watch?v=' + id);
-      location.replace('/watch?v=' + id);
+    const target = shortsWatchUrl(location.href);
+    if (target) {
+      log('redirect', location.pathname, '->', target);
+      location.replace(target);
       return true;
     }
     return false;
@@ -62,17 +80,12 @@
       if (!(e.target instanceof Element)) return;
       const a = e.target.closest('a[href^="/shorts/"], a[href*="youtube.com/shorts/"]');
       if (!a) return;
-      let id = null;
-      try {
-        id = shortsIdFromPath(new URL(a.href, location.origin).pathname);
-      } catch (_) {
-        id = null;
-      }
-      if (id) {
+      const target = shortsWatchUrl(a.href);
+      if (target) {
         e.preventDefault();
         e.stopPropagation();
-        log('click redirect', a.href, '->', '/watch?v=' + id);
-        location.href = '/watch?v=' + id;
+        log('click redirect', a.href, '->', target);
+        location.href = target;
       }
     },
     true

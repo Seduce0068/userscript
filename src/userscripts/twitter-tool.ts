@@ -216,7 +216,25 @@
 
                             else if (node.querySelector) {
 
-                                node.querySelectorAll(POST_SELECTOR).forEach(checkAndMutePost);
+                                const nestedPosts = node.querySelectorAll(POST_SELECTOR);
+
+                                nestedPosts.forEach(checkAndMutePost);
+
+                                // 本文spanなどが既存の空ポスト枠へ後から追加された場合は親ポストを再判定する
+
+                                if (nestedPosts.length === 0 && node.closest) {
+
+                                    const parentPost = node.closest(POST_SELECTOR);
+
+                                    if (parentPost && parentPost.getAttribute('data-muted-checked') === 'true') {
+
+                                        parentPost.removeAttribute('data-muted-checked');
+
+                                        checkAndMutePost(parentPost);
+
+                                    }
+
+                                }
 
                             }
 
