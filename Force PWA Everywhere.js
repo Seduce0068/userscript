@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Force PWA Everywhere (Full Custom)
 // @namespace    force-pwa-everywhere-full
-// @version      3.0.0
+// @version      3.0.1
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/Force%20PWA%20Everywhere.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/Force%20PWA%20Everywhere.js
 // @description  PWA manifestを動的に注入し、ユーザー操作でインストールプロンプトを表示します。
@@ -581,6 +581,7 @@
     try {
       overridden = await buildOverriddenManifest({ href: sourceUrl });
     } catch (error) {
+      link.href = sourceUrl;
       warn("failed to override manifest", error);
       return;
     }
@@ -593,7 +594,9 @@
       warn("skip: overridden manifest has no icons");
       return;
     }
-    insertManifest(overridden, null, link);
+    if (!insertManifest(overridden, null, link)) {
+      link.href = sourceUrl;
+    }
   };
   const interceptForeignManifest = () => {
     const observer = new MutationObserver((mutations) => {
