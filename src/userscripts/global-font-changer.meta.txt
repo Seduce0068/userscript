@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Global Font Changer
 // @namespace    https://github.com/Seduce0068/userscript
-// @version      1.4
+// @version      1.5
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/globalfontchangeer-2.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/globalfontchangeer-2.js
-// @description  Force all websites to use your favorite font. (三点リーダーのみベースライン寄りに補正 / Shadow DOM対応)
+// @description  Force all websites to use your favorite font. (三点リーダー補正 / Shadow DOM対応 / アイコン・等幅・数式保護)
 // @author       Gemini
 // @match        http://*/*
 // @match        https://*/*
+// @run-at       document-start
 // @grant        none
 // ==/UserScript==
