@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         NicoNico Shorts Blocker (Browser/PWA)
 // @namespace    https://github.com/Seduce0068
-// @version      1.0.1
+// @version      1.0.2
 // @description  ニコニコショートの専用プレーヤーに入らないようにする。/shorts/<id> を通常の視聴ページ /watch/<id> に置換し、無限スワイプ視聴を成立させない。
 // @author       Seduce0068 + Muse
 // @match        https://www.nicovideo.jp/*
+// @match        https://nicovideo.jp/*
 // @grant        none
 // @run-at       document-start
 // @noframes
@@ -18,7 +19,7 @@
   const log = (...args) => {
     if (DEBUG) console.debug("[niconico-shorts-blocker]", ...args);
   };
-  const SHORTS_PATH = /^\/shorts\/([a-z]{2}\d+)/;
+  const SHORTS_PATH = /^\/shorts\/([a-z]{2}\d+)(?:\/|$)/;
   function shortsIdFromPath(pathname) {
     const m = pathname.match(SHORTS_PATH);
     return m ? m[1] : null;
@@ -59,6 +60,7 @@
       let id = null;
       try {
         url = new URL(a.href, location.origin);
+        if (url.protocol !== "https:" && url.protocol !== "http:") return;
         if (url.origin !== location.origin) return;
         id = shortsIdFromPath(url.pathname);
       } catch (_) {

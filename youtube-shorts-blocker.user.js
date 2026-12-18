@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Shorts Blocker (Browser/PWA)
 // @namespace    https://github.com/Seduce0068
-// @version      1.0.1
+// @version      1.0.2
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/youtube-shorts-blocker.user.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/youtube-shorts-blocker.user.js
 // @description  YouTube Shortsをブラウザ/PWAで潰す。入口（棚・タブ・下部ナビ）を非表示にし、/shorts/ を開いたら通常再生 /watch?v= に置換する。長尺動画はそのまま使える。
@@ -20,7 +20,7 @@
   const log = (...args) => {
     if (DEBUG) console.debug("[shorts-blocker]", ...args);
   };
-  const SHORTS_PATH = /^\/shorts\/([A-Za-z0-9_-]{6,})/;
+  const SHORTS_PATH = /^\/shorts\/([A-Za-z0-9_-]{6,})(?:\/|$)/;
   function shortsIdFromPath(pathname) {
     const m = pathname.match(SHORTS_PATH);
     return m ? m[1] : null;
@@ -103,11 +103,13 @@
     true
   );
   function updateHistoryFlag() {
-    const off = location.pathname === "/feed/history";
+    const root = document.documentElement;
+    if (!root) return;
+    const off = location.pathname === "/feed/history" || location.pathname.startsWith("/feed/history/");
     if (off) {
-      document.documentElement.setAttribute("data-shorts-block", "off");
+      root.setAttribute("data-shorts-block", "off");
     } else {
-      document.documentElement.removeAttribute("data-shorts-block");
+      root.removeAttribute("data-shorts-block");
     }
   }
   updateHistoryFlag();
@@ -139,24 +141,31 @@
   ).join(",\n") + "\n{ display: none !important; }";
   function injectStyle() {
     if (document.getElementById("shorts-blocker-style")) return;
+    const container = document.head || document.documentElement;
+    if (!container) return;
     const style = document.createElement("style");
     style.id = "shorts-blocker-style";
     style.textContent = css;
-    (document.head || document.documentElement).appendChild(style);
+    container.appendChild(style);
     log("style injected");
   }
   if (document.head) {
     injectStyle();
   } else {
+    const observeTarget = document.documentElement || document;
     const headObserver = new MutationObserver(() => {
+      updateHistoryFlag();
       if (document.head) {
         injectStyle();
         headObserver.disconnect();
       }
     });
-    headObserver.observe(document.documentElement, { childList: true });
+    headObserver.observe(observeTarget, { childList: true, subtree: observeTarget === document });
   }
-  document.addEventListener("DOMContentLoaded", injectStyle);
+  document.addEventListener("DOMContentLoaded", () => {
+    updateHistoryFlag();
+    injectStyle();
+  });
   redirectIfShorts();
   log("loaded on", location.href);
 })();

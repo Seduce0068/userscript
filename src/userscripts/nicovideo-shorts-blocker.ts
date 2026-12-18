@@ -14,7 +14,7 @@
    *     ショートリンクのクリック捕捉で拾う
    *   - 置換は location.replace を使い、履歴に /shorts/ を残さない
    * ------------------------------------------------------------- */
-  const SHORTS_PATH = /^\/shorts\/([a-z]{2}\d+)/;
+  const SHORTS_PATH = /^\/shorts\/([a-z]{2}\d+)(?:\/|$)/;
 
   function shortsIdFromPath(pathname) {
     const m = pathname.match(SHORTS_PATH);
@@ -61,6 +61,7 @@
       let id = null;
       try {
         url = new URL(a.href, location.origin);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') return;
         if (url.origin !== location.origin) return;
         id = shortsIdFromPath(url.pathname);
       } catch (_) {
