@@ -109,6 +109,19 @@ if (!cssMatch) {
     }
 }
 
+
+for (const pattern of [
+    /\beval\s*\(/,
+    /new\s+Function\s*\(/,
+    /document\.write\s*\(/,
+    /\.innerHTML\s*=/,
+    /\.outerHTML\s*=/,
+    /insertAdjacentHTML\s*\(/,
+    /window\.open\s*\(/,
+]) {
+    if (pattern.test(text)) errors.push('禁止パターンを検出しました: ' + pattern);
+}
+
 if (errors.length) {
     console.error('nicovideo userscript check failed:');
     for (const error of errors) console.error('- ' + error);
