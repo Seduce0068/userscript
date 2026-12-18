@@ -28,12 +28,18 @@
   let deferredPrompt = null;
   let ui = null;
   let ownLink = null;
+  let replacedForeignLink = null;
+  let replacedForeignHref = '';
+  let replacedForeignType = null;
   let manifestUrl = '';
   let manifestObserver = null;
   let overrideObserver = null;
   let refreshTimer = 0;
+  let cspBlocked = false;
+  let cspWatcherAttached = false;
 
   const ownLinks = new WeakSet();
+  const processingLinks = new WeakSet();
   const colorCache = new Map();
 
   const log = (...args) => {
@@ -66,6 +72,30 @@
       // 判定不能時は通常表示として扱う。
     }
     return false;
+  };
+
+  const isErrorPageResponse = () => {
+    try {
+      if (
+        typeof performance === 'undefined' ||
+        typeof performance.getEntriesByType !== 'function'
+      ) {
+        return false;
+      }
+      const entries = performance.getEntriesByType('navigation');
+      if (!entries || entries.length === 0) return false;
+      const status = entries[0].responseStatus;
+      return typeof status === 'number' && status >= 400;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const originHideKey = () => 'hideInstallButton.' + location.origin;
+
+  const isInstallButtonEnabled = () => {
+    if (!getSetting('showInstallButton', true)) return false;
+    return !getSetting(originHideKey(), false);
   };
 
   const metaContent = (selector) => {
@@ -409,12 +439,14 @@
     return manifest;
   };
 
-  const fetchManifestJson = async (sourceUrl) => {
+  const fetchManifestJson = async (sourceUrl, crossOrigin?) => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 3000);
+    const credentials: RequestCredentials =
+      crossOrigin === 'use-credentials' ? 'include' : 'same-origin';
     try {
       const response = await fetch(sourceUrl, {
-        credentials: 'same-origin',
+        credentials,
         cache: 'no-store',
         signal: controller.signal
       });
@@ -428,16 +460,33 @@
     }
   };
 
+  const needsManifestOverride = (raw) => {
+    const currentDisplay =
+      typeof raw.display === 'string' ? raw.display.toLowerCase() : 'browser';
+    if (currentDisplay === 'browser') return true;
+    if (raw.prefer_related_applications === true) return true;
+    const validIcons = Array.isArray(raw.icons)
+      ? raw.icons.filter(
+        (icon) => icon && typeof icon.src === 'string' && icon.src.trim() !== ''
+      )
+      : [];
+    return validIcons.length === 0;
+  };
+
   const buildOverriddenManifest = async (foreignLink) => {
     const sourceUrl = foreignLink.href;
-    const raw = await fetchManifestJson(sourceUrl);
-    if (!raw || typeof raw !== 'object') return null;
+    const crossOrigin = foreignLink.crossOrigin || (
+      typeof foreignLink.getAttribute === 'function'
+        ? foreignLink.getAttribute('crossorigin')
+        : null
+    );
+    const raw = await fetchManifestJson(sourceUrl, crossOrigin);
+    if (!raw || typeof raw !== 'object') {
+      return { status: 'failed' as const, manifest: null };
+    }
 
-    const currentDisplay =
-      typeof raw.display === 'string' ? raw.display : 'browser';
-    if (currentDisplay !== 'browser') {
-      log('skip: existing manifest is already installable');
-      return null;
+    if (!needsManifestOverride(raw)) {
+      return { status: 'installable' as const, manifest: null };
     }
 
     const existingStartUrl = new URL(
@@ -487,7 +536,7 @@
       manifest.icons = await buildIcons(background, foreground, label);
     }
 
-    return manifest;
+    return { status: 'override' as const, manifest };
   };
 
   const findForeignManifest = () => {
@@ -510,6 +559,21 @@
       overrideObserver.disconnect();
       overrideObserver = null;
     }
+    if (replacedForeignLink) {
+      if (replacedForeignHref) {
+        replacedForeignLink.setAttribute('href', replacedForeignHref);
+      }
+      if (replacedForeignType === null) {
+        replacedForeignLink.removeAttribute('type');
+      } else {
+        replacedForeignLink.setAttribute('type', replacedForeignType);
+      }
+      delete replacedForeignLink.dataset.forcePwa;
+      ownLinks.delete(replacedForeignLink);
+      replacedForeignLink = null;
+      replacedForeignHref = '';
+      replacedForeignType = null;
+    }
     if (ownLink) {
       ownLink.remove();
       ownLinks.delete(ownLink);
@@ -526,8 +590,9 @@
   };
 
   const insertManifest = (manifest, before, replaceLink?) => {
+    let nextUrl = '';
     try {
-      manifestUrl = URL.createObjectURL(new Blob(
+      nextUrl = URL.createObjectURL(new Blob(
         [JSON.stringify(manifest)],
         { type: 'application/manifest+json' }
       ));
@@ -536,11 +601,24 @@
       return false;
     }
 
+    if (manifestUrl) {
+      try {
+        URL.revokeObjectURL(manifestUrl);
+      } catch (_) {
+        // 解放失敗は無視する。
+      }
+    }
+    manifestUrl = nextUrl;
+
     if (replaceLink) {
+      if (replacedForeignLink !== replaceLink) {
+        replacedForeignLink = replaceLink;
+        replacedForeignHref = replaceLink.getAttribute('href') || replaceLink.href || '';
+        replacedForeignType = replaceLink.getAttribute('type');
+      }
       replaceLink.href = manifestUrl;
       replaceLink.type = 'application/manifest+json';
       replaceLink.dataset.forcePwa = OWN_MARK;
-      ownLink = replaceLink;
       ownLinks.add(replaceLink);
       log('manifest replaced', manifest);
       return true;
@@ -572,7 +650,20 @@
   };
 
   const injectManifest = async () => {
-    if (ownLink && ownLink.isConnected) return true;
+    if (cspBlocked) {
+      log('skip: manifest blocked by CSP');
+      return false;
+    }
+    if (isErrorPageResponse()) {
+      log('skip: error page response');
+      return false;
+    }
+    if (
+      (ownLink && ownLink.isConnected) ||
+      (replacedForeignLink && replacedForeignLink.isConnected)
+    ) {
+      return true;
+    }
 
     const foreignLink = findForeignManifest();
     if (foreignLink) {
@@ -580,18 +671,23 @@
         log('skip: foreign manifest exists');
         return false;
       }
-      let overridden;
+      let result;
       try {
-        overridden = await buildOverriddenManifest(foreignLink);
+        result = await buildOverriddenManifest(foreignLink);
       } catch (error) {
         warn('failed to override manifest', error);
         return false;
       }
-      if (!overridden) {
+      if (result.status === 'failed') {
+        log('skip: failed to fetch or parse existing manifest');
+        return false;
+      }
+      if (result.status === 'installable') {
         log('skip: existing manifest is already installable');
         return false;
       }
-      if (!overridden.icons || overridden.icons.length === 0) {
+      const overridden = result.manifest;
+      if (!overridden || !overridden.icons || overridden.icons.length === 0) {
         warn('skip: overridden manifest has no icons');
         return false;
       }
@@ -639,28 +735,31 @@
   };
 
   const handleForeignLink = async (link) => {
-    const sourceUrl = link.href;
-    // Chrome が既存 manifest を取得する前に無効化する。
-    link.href = 'about:blank';
-    let overridden;
+    if (cspBlocked || isErrorPageResponse()) return;
+    if (!link.href || processingLinks.has(link)) return;
+    processingLinks.add(link);
     try {
-      overridden = await buildOverriddenManifest({ href: sourceUrl });
+      const result = await buildOverriddenManifest(link);
+      if (result.status === 'failed') {
+        log('skip: failed to fetch or parse existing manifest');
+        return;
+      }
+      if (result.status === 'installable') {
+        log('skip: existing manifest is already installable');
+        return;
+      }
+      const overridden = result.manifest;
+      if (!overridden || !overridden.icons || overridden.icons.length === 0) {
+        warn('skip: overridden manifest has no icons');
+        return;
+      }
+      if (!cspBlocked && link.isConnected) {
+        insertManifest(overridden, null, link);
+      }
     } catch (error) {
-      link.href = sourceUrl;
       warn('failed to override manifest', error);
-      return;
-    }
-    if (!overridden) {
-      link.href = sourceUrl;
-      return;
-    }
-    if (!overridden.icons || overridden.icons.length === 0) {
-      link.href = sourceUrl;
-      warn('skip: overridden manifest has no icons');
-      return;
-    }
-    if (!insertManifest(overridden, null, link)) {
-      link.href = sourceUrl;
+    } finally {
+      processingLinks.delete(link);
     }
   };
 
@@ -684,14 +783,17 @@
   };
 
   const watchCsp = () => {
+    if (cspWatcherAttached) return;
+    cspWatcherAttached = true;
     document.addEventListener('securitypolicyviolation', (event) => {
       if (!manifestUrl) return;
-      if (!event.violatedDirective) return;
-      if (event.violatedDirective.indexOf('manifest-src') !== 0) return;
+      const directive = event.effectiveDirective || event.violatedDirective || '';
+      if (directive.indexOf('manifest-src') !== 0) return;
       const blocked = event.blockedURI || '';
       // Chrome は blob: URL の違反を scheme のみ ("blob") と報告する。
       if (blocked && blocked !== 'blob' && blocked !== manifestUrl) return;
-      warn('manifest blocked by CSP', event.violatedDirective);
+      cspBlocked = true;
+      warn('manifest blocked by CSP', directive);
       removeOwnManifest();
     });
   };
@@ -805,9 +907,13 @@
       }
       target.install.disabled = true;
       target.install.textContent = '確認中…';
+      const promptEvent = deferredPrompt;
       let result = null;
       try {
-        result = await deferredPrompt.prompt();
+        result = await promptEvent.prompt();
+        if (!result && promptEvent.userChoice) {
+          result = await promptEvent.userChoice;
+        }
       } catch (error) {
         warn('install prompt failed', error);
       } finally {
@@ -822,14 +928,14 @@
     });
 
     target.close.addEventListener('click', () => {
-      setSetting('showInstallButton', false);
+      setSetting(originHideKey(), true);
       hideUi();
     });
   };
 
   const showUi = () => {
     if (isStandalone()) return;
-    if (!getSetting('showInstallButton', true)) return;
+    if (!isInstallButtonEnabled()) return;
     if (ui) {
       ui.install.disabled = false;
       ui.install.textContent = 'アプリとしてインストール';
@@ -891,6 +997,10 @@
   }
 
   const init = () => {
+    if (overrideObserver) {
+      overrideObserver.disconnect();
+      overrideObserver = null;
+    }
     if (isStandalone()) {
       log('skip: already standalone');
       return;
@@ -905,12 +1015,17 @@
         if (!getSetting('overrideDisplay', true)) {
           manifestObserver = watchForeignManifest();
         }
-        watchCsp();
       })
       .catch((error) => warn('manifest injection failed', error));
   };
 
-  if (getSetting('overrideDisplay', true)) {
+  watchCsp();
+
+  if (
+    !isStandalone() &&
+    getSetting('injectManifest', true) &&
+    getSetting('overrideDisplay', true)
+  ) {
     overrideObserver = interceptForeignManifest();
   }
 
@@ -922,8 +1037,11 @@
 
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('PWA: インストールボタン表示切替', () => {
-      const next = !getSetting('showInstallButton', true);
+      const next = !isInstallButtonEnabled();
       setSetting('showInstallButton', next);
+      if (next) {
+        setSetting(originHideKey(), false);
+      }
       if (next && deferredPrompt) {
         showUi();
       } else if (!next) {
@@ -977,6 +1095,7 @@
 
     GM_registerMenuCommand('PWA: 設定をリセット', () => {
       setSetting('showInstallButton', true);
+      setSetting(originHideKey(), false);
       setSetting('injectManifest', true);
       setSetting('overrideDisplay', true);
       setSetting('keepQuery', false);

@@ -19,6 +19,7 @@ interface Navigator {
 interface Element {
   relList?: DOMTokenList;
   href?: string;
+  crossOrigin?: string | null;
 }
 
 interface EventTarget {
@@ -39,6 +40,12 @@ interface Node {
 interface PerformanceEntry {
   domContentLoadedEventEnd?: number;
   loadEventEnd?: number;
+  responseStatus?: number;
+  redirectCount?: number;
+  type?: string;
+  nextHopProtocol?: string;
+  transferSize?: number;
+  initiatorType?: string;
 }
 
 interface Object {

@@ -14,13 +14,29 @@
   const TRACK_HISTORY_API = true;
   const DEBUG = false;
 
-  const SCRIPT_ACTOR = "devtools-hardened-export/1.5.1";
+  const SCRIPT_VERSION = (function () {
+    try {
+      if (
+        typeof GM_info !== "undefined" &&
+        GM_info &&
+        GM_info.script &&
+        GM_info.script.version
+      ) {
+        return String(GM_info.script.version);
+      }
+    } catch (e) {
+      /* フォールバックへ */
+    }
+    return "1.6.0";
+  })();
+  const SCRIPT_ACTOR = "devtools-hardened-export/" + SCRIPT_VERSION;
 
   const MAX_LOG_SIZE = 5000;
   const MAX_LOG_ENTRY_CHARS = 8000;
   const PRE_MASK_LIMIT = 20000;
   const MAX_ERROR_ITEMS = 100;
   const MAX_RESOURCE_ITEMS = 200;
+  const MAX_CSP_ITEMS = 100;
   const MAX_LONGTASK_ITEMS = 100;
   const MAX_ALERT_ITEMS = 200;
   const MAX_TRANSITION_ITEMS = 50;
@@ -29,6 +45,7 @@
   const REPORT_EVENT_LIMIT = 400;
   const REPORT_LINE_MAX_CHARS = 500;
   const REPORT_DETAIL_MAX_CHARS = 2000;
+  const BODY_EXCERPT_MAX_CHARS = 400;
 
   const ERROR_BURST_WINDOW_MS = 10000;
   const ERROR_BURST_THRESHOLD = 5;
@@ -58,6 +75,7 @@
   const logHistory = [];
   const jsErrors = [];
   const resourceFailures = [];
+  const cspViolations = [];
   const longTasks = [];
   const watchAlerts = [];
   const pageTransitions = [];
@@ -69,6 +87,8 @@
   let loadedLogCount = 0;
   let saveTimer = null;
   let lastErrorBurstAlert = 0;
+  let uiHost = null;
+  let uiContainer = null;
   let toastRoot = null;
   let erudaInitialized = false;
   let restored = false;
@@ -97,9 +117,10 @@
   };
 
   const TOOL_BUTTON_STYLE =
-    "position:fixed;left:10px;z-index:9999999;" +
+    "position:fixed;left:10px;z-index:9999999;pointer-events:auto;" +
     "padding:10px 15px;background-color:#333;color:#fff;" +
-    "border:2px solid #555;border-radius:5px;" +
+    "border:2px solid #555;border-radius:5px;cursor:pointer;" +
+    "font-family:system-ui,-apple-system,sans-serif;" +
     "font-size:14px;font-weight:bold;opacity:0.8;";
 
   const PERSIST_MIN = {
@@ -790,6 +811,31 @@
     debugLog("alert", severity, safeMessage);
   }
 
+  function ensureUiContainer() {
+    if (uiHost && uiHost.isConnected && uiContainer) return uiContainer;
+
+    uiHost = document.createElement("div");
+    uiHost.id = "dhle-ui-host";
+    uiHost.setAttribute("data-dhle-ui", "1");
+    uiHost.style.cssText =
+      "all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+
+    if (typeof uiHost.attachShadow === "function") {
+      uiContainer = uiHost.attachShadow({ mode: "open" });
+    } else {
+      uiContainer = uiHost;
+    }
+
+    const parent = document.documentElement || document.body;
+    if (parent) parent.appendChild(uiHost);
+    return uiContainer;
+  }
+
+  function appendToUi(el) {
+    const container = ensureUiContainer();
+    if (container) container.appendChild(el);
+  }
+
   function ensureToastRoot() {
     if (toastRoot && toastRoot.isConnected) return toastRoot;
 
@@ -797,9 +843,10 @@
     toastRoot.style.cssText =
       "position:fixed;top:10px;right:10px;z-index:9999998;" +
       "display:flex;flex-direction:column;gap:6px;" +
-      "max-width:80vw;pointer-events:none;";
+      "max-width:80vw;pointer-events:none;" +
+      "font-family:system-ui,-apple-system,sans-serif;";
 
-    appendToPage(toastRoot);
+    appendToUi(toastRoot);
     return toastRoot;
   }
 
@@ -950,6 +997,33 @@
     }
   });
 
+  document.addEventListener("securitypolicyviolation", function (event) {
+    if (!ENABLE_WATCH_MODE) return;
+
+    const directive = String(
+      event.effectiveDirective || event.violatedDirective || "(unknown)",
+    );
+    const blocked = event.blockedURI ? maskUrl(event.blockedURI) : "(inline)";
+    const entry = {
+      time: new Date().toISOString(),
+      directive: directive,
+      blockedURI: blocked,
+      disposition: String(event.disposition || "enforce"),
+      statusCode:
+        typeof event.statusCode === "number" ? event.statusCode : null,
+    };
+
+    cspViolations.push(entry);
+    if (cspViolations.length > MAX_CSP_ITEMS) {
+      cspViolations.shift();
+    }
+
+    pushAlert(
+      "warn",
+      "CSP違反: " + directive + " (" + truncate(blocked, 100) + ")",
+    );
+  });
+
   function recordPageTransition(fromHistory) {
     const url = maskUrl(location.href);
     if (url === lastTransitionUrl) return;
@@ -1015,17 +1089,224 @@
     }
   }
 
+  function collectNavigationInfo() {
+    try {
+      if (
+        typeof performance === "undefined" ||
+        typeof performance.getEntriesByType !== "function"
+      ) {
+        return null;
+      }
+      const entries = performance.getEntriesByType("navigation");
+      if (!entries || entries.length === 0) return null;
+      const e = entries[0];
+      return {
+        domContentLoadedMs: Math.round(e.domContentLoadedEventEnd || 0),
+        loadEventMs: Math.round(e.loadEventEnd || 0),
+        responseStatus:
+          typeof e.responseStatus === "number" && e.responseStatus > 0
+            ? e.responseStatus
+            : null,
+        redirectCount:
+          typeof e.redirectCount === "number" ? e.redirectCount : null,
+        type: e.type || null,
+        nextHopProtocol: e.nextHopProtocol || null,
+        transferSize:
+          typeof e.transferSize === "number" ? e.transferSize : null,
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function collectHttpResourceFailures() {
+    const results = [];
+    try {
+      if (
+        typeof performance === "undefined" ||
+        typeof performance.getEntriesByType !== "function"
+      ) {
+        return results;
+      }
+      const origin = performance.timeOrigin || Date.now();
+      const entries = performance.getEntriesByType("resource");
+      for (let i = 0; i < entries.length; i += 1) {
+        const e = entries[i];
+        if (typeof e.responseStatus === "number" && e.responseStatus >= 400) {
+          results.push({
+            time: new Date(origin + (e.startTime || 0)).toISOString(),
+            initiatorType: String(e.initiatorType || "other"),
+            status: e.responseStatus,
+            url: maskUrl(e.name || ""),
+          });
+        }
+      }
+    } catch (e) {
+      /* 非対応 */
+    }
+    return results.slice(-100);
+  }
+
+  function getPageBodyText() {
+    try {
+      if (!document.body) return "";
+      const raw = document.body.innerText || "";
+      if (
+        uiHost &&
+        uiContainer === uiHost &&
+        document.body.contains(uiHost)
+      ) {
+        const uiText = uiHost.innerText || "";
+        if (uiText && raw.indexOf(uiText) >= 0) {
+          return raw.replace(uiText, "").trim();
+        }
+      }
+      return raw.trim();
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function collectBodyExcerpt(nav, snapshot) {
+    const isErrorStatus =
+      nav && typeof nav.responseStatus === "number" && nav.responseStatus >= 400;
+    const isMissingTitle = !(document.title || "").trim();
+    const isMinimalBody = snapshot.bodyTextLength < 200;
+
+    if (!isErrorStatus && !isMissingTitle && !isMinimalBody) {
+      return null;
+    }
+
+    const text = getPageBodyText();
+    if (!text) return null;
+
+    const normalized = text.replace(/\s+/g, " ").trim();
+    return truncate(maskString(normalized), BODY_EXCERPT_MAX_CHARS);
+  }
+
+  function collectPwaSnapshot(swRegistrations) {
+    const manifestLinks = [];
+    try {
+      const links = document.querySelectorAll("link[rel]");
+      for (let i = 0; i < links.length; i += 1) {
+        const link = links[i];
+        if (link.relList && link.relList.contains("manifest")) {
+          manifestLinks.push({
+            href: link.href ? maskUrl(link.href) : "",
+            crossOrigin: link.getAttribute("crossorigin") || null,
+          });
+        }
+      }
+    } catch (e) {
+      /* 無視 */
+    }
+
+    let displayMode = "browser";
+    try {
+      const modes = ["standalone", "fullscreen", "minimal-ui", "window-controls-overlay"];
+      for (let i = 0; i < modes.length; i += 1) {
+        if (
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(display-mode: " + modes[i] + ")").matches
+        ) {
+          displayMode = modes[i];
+          break;
+        }
+      }
+    } catch (e) {
+      /* 無視 */
+    }
+
+    let swSupported = false;
+    let swController = null;
+    try {
+      swSupported =
+        typeof navigator !== "undefined" && "serviceWorker" in navigator;
+      if (swSupported && navigator.serviceWorker && navigator.serviceWorker.controller) {
+        swController = maskUrl(navigator.serviceWorker.controller.scriptURL || "");
+      }
+    } catch (e) {
+      /* 無視 */
+    }
+
+    return {
+      isSecureContext: Boolean(window.isSecureContext),
+      displayMode: displayMode,
+      manifestLinks: manifestLinks,
+      serviceWorkerSupported: swSupported,
+      serviceWorkerController: swController,
+      serviceWorkerRegistrations: Array.isArray(swRegistrations)
+        ? swRegistrations
+        : null,
+    };
+  }
+
+  function fetchServiceWorkerRegistrations() {
+    try {
+      if (
+        typeof navigator === "undefined" ||
+        !("serviceWorker" in navigator) ||
+        !navigator.serviceWorker ||
+        typeof navigator.serviceWorker.getRegistrations !== "function"
+      ) {
+        return Promise.resolve(null);
+      }
+
+      const timeout = new Promise(function (resolve) {
+        setTimeout(function () {
+          resolve(null);
+        }, 500);
+      });
+
+      const query = navigator.serviceWorker
+        .getRegistrations()
+        .then(function (regs) {
+          return regs.map(function (reg) {
+            const active = reg.active
+              ? maskUrl(reg.active.scriptURL || "")
+              : null;
+            const waiting = reg.waiting
+              ? maskUrl(reg.waiting.scriptURL || "")
+              : null;
+            const installing = reg.installing
+              ? maskUrl(reg.installing.scriptURL || "")
+              : null;
+            return {
+              scope: maskUrl(reg.scope || ""),
+              active: active,
+              waiting: waiting,
+              installing: installing,
+            };
+          });
+        })
+        .catch(function () {
+          return null;
+        });
+
+      return Promise.race([query, timeout]);
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+  }
+
   function collectHealthSnapshot() {
     let bodyTextLength = 0;
     let mediaElements = 0;
+    let domNodeCount = 0;
 
     try {
-      const bodyText = document.body ? document.body.innerText || "" : "";
-
-      bodyTextLength = bodyText.trim().length;
+      bodyTextLength = getPageBodyText().length;
       mediaElements =
         document.images.length +
         document.querySelectorAll("canvas,svg,video").length;
+      domNodeCount = document.getElementsByTagName("*").length;
+      if (uiHost && uiHost.isConnected) {
+        const ownNodes =
+          uiContainer === uiHost
+            ? 1 + uiHost.getElementsByTagName("*").length
+            : 1;
+        domNodeCount = Math.max(0, domNodeCount - ownNodes);
+      }
     } catch (e) {
       /* 計測失敗は無視 */
     }
@@ -1035,7 +1316,7 @@
       online: navigator.onLine,
       bodyTextLength: bodyTextLength,
       mediaElements: mediaElements,
-      domNodeCount: document.getElementsByTagName("*").length,
+      domNodeCount: domNodeCount,
     };
   }
 
@@ -1043,6 +1324,14 @@
     if (!ENABLE_WATCH_MODE) return;
 
     const s = collectHealthSnapshot();
+    const nav = collectNavigationInfo();
+
+    if (nav && typeof nav.responseStatus === "number" && nav.responseStatus >= 400) {
+      pushAlert(
+        "error",
+        "HTTPエラー応答 (status=" + nav.responseStatus + ")",
+      );
+    }
 
     if (s.readyState !== "complete") {
       pushAlert(
@@ -1060,7 +1349,13 @@
 
   function runManualHealthCheck() {
     const s = collectHealthSnapshot();
+    const nav = collectNavigationInfo();
+    const httpFailures = collectHttpResourceFailures();
     const issues = [];
+
+    if (nav && typeof nav.responseStatus === "number" && nav.responseStatus >= 400) {
+      issues.push("HTTP " + nav.responseStatus);
+    }
 
     if (s.readyState !== "complete") {
       issues.push("readyState=" + s.readyState);
@@ -1083,6 +1378,14 @@
 
     if (resourceFailures.length > 0) {
       issues.push("リソース失敗" + resourceFailures.length + "件");
+    }
+
+    if (httpFailures.length > 0) {
+      issues.push("HTTPリソース失敗" + httpFailures.length + "件");
+    }
+
+    if (cspViolations.length > 0) {
+      issues.push("CSP違反" + cspViolations.length + "件");
     }
 
     if (issues.length === 0) {
@@ -1142,11 +1445,11 @@
     return count;
   }
 
-  const FRAME_RE_1 = /^\s*at\s+(.+?)\s+(.+):(\d+):(\d+)\s*$/;
+  const FRAME_RE_1 = /^\s*at\s+(.+?)\s+\(?(.+?):(\d+):(\d+)\)?\s*$/;
 
-  const FRAME_RE_2 = /^\s*at\s+(.+):(\d+):(\d+)\s*$/;
+  const FRAME_RE_2 = /^\s*at\s+\(?(.+?):(\d+):(\d+)\)?\s*$/;
 
-  const FRAME_RE_3 = /^\s*(.?)@(.+):(\d+):(\d+)\s*$/;
+  const FRAME_RE_3 = /^\s*(.*?)@(.+?):(\d+):(\d+)\s*$/;
 
   function parseStackFrames(stack) {
     const frames = [];
@@ -1194,7 +1497,7 @@
     return frames;
   }
 
-  function buildEventStream() {
+  function buildEventStream(httpResourceFailures) {
     const events = [];
 
     jsErrors.forEach(function (e) {
@@ -1214,6 +1517,28 @@
         sev: 4,
         tag: r.tag,
         url: maskUrl(r.url),
+      });
+    });
+
+    (httpResourceFailures || []).forEach(function (r) {
+      events.push({
+        t: r.time,
+        kind: "http_resource_failure",
+        sev: 4,
+        initiatorType: r.initiatorType,
+        status: r.status,
+        url: r.url,
+      });
+    });
+
+    cspViolations.forEach(function (c) {
+      events.push({
+        t: c.time,
+        kind: "csp_violation",
+        sev: 4,
+        directive: c.directive,
+        blockedURI: c.blockedURI,
+        disposition: c.disposition,
       });
     });
 
@@ -1287,25 +1612,15 @@
     return fm.join("\n");
   }
 
-  function buildAiReport() {
+  function buildAiReport(swRegistrations?) {
     ensureRestored();
 
     const generatedAt = new Date().toISOString();
     const snapshot = collectHealthSnapshot();
-    let navigation = null;
-
-    try {
-      const entries = performance.getEntriesByType("navigation");
-
-      if (entries.length > 0) {
-        navigation = {
-          domContentLoadedMs: Math.round(entries[0].domContentLoadedEventEnd),
-          loadEventMs: Math.round(entries[0].loadEventEnd),
-        };
-      }
-    } catch (e) {
-      /* 非対応 */
-    }
+    const navigation = collectNavigationInfo();
+    const httpResourceFailures = collectHttpResourceFailures();
+    const bodyExcerpt = collectBodyExcerpt(navigation, snapshot);
+    const pwa = collectPwaSnapshot(swRegistrations);
 
     const counts = {
       consoleErrors: countLogPrefix("ERROR"),
@@ -1313,12 +1628,14 @@
       consoleDebug: countLogPrefix("DEBUG"),
       jsErrors: jsErrors.length,
       resourceFailures: resourceFailures.length,
+      httpResourceFailures: httpResourceFailures.length,
+      cspViolations: cspViolations.length,
       longTasks: longTaskActive ? longTasks.length : null,
       watchAlerts: watchAlerts.length,
       pageTransitions: pageTransitions.length,
     };
 
-    const events = buildEventStream();
+    const events = buildEventStream(httpResourceFailures);
 
     const consoleIncluded = Math.min(logHistory.length, REPORT_CONSOLE_LINES);
 
@@ -1342,7 +1659,7 @@
 
     const data = {
       reportType: "browser-diagnostic-report",
-      reportVersion: 5,
+      reportVersion: 6,
       okfVersion: "0.2",
       severityScheme: "rfc5424",
       sessionId: SESSION_ID,
@@ -1351,6 +1668,7 @@
         url: maskUrl(location.href),
         title: maskString(document.title || ""),
         referrer: document.referrer ? maskUrl(document.referrer) : null,
+        bodyExcerpt: bodyExcerpt,
       },
       environment: {
         userAgent: navigator.userAgent,
@@ -1362,6 +1680,7 @@
       },
       health: snapshot,
       navigation: navigation,
+      pwa: pwa,
       persistence: {
         enabled: persistenceEnabled,
         scope: "origin",
@@ -1385,6 +1704,8 @@
           url: maskUrl(r.url),
         };
       }),
+      httpResourceFailures: httpResourceFailures,
+      cspViolations: cspViolations.slice(-100),
       longTasks: longTasks.slice(-50),
       watchAlerts: watchAlerts.slice(-100),
       pageTransitions: pageTransitions.slice(-50),
@@ -1423,6 +1744,12 @@
     L.push("- ビューポート: " + data.environment.viewport);
     L.push("- オンライン: " + data.environment.online);
     L.push("- readyState: " + snapshot.readyState);
+    if (navigation && navigation.responseStatus !== null) {
+      L.push("- HTTPステータス: " + navigation.responseStatus);
+    }
+    if (bodyExcerpt) {
+      L.push("- 本文抜粋 (マスク済み): " + oneLine(bodyExcerpt));
+    }
     L.push("");
     L.push("### 異常サマリ");
     L.push("");
@@ -1432,7 +1759,9 @@
     L.push("| console警告 (WARN) | " + counts.consoleWarnings + " |");
     L.push("| consoleデバッグ (DEBUG) | " + counts.consoleDebug + " |");
     L.push("| JSエラー / 未処理rejection | " + counts.jsErrors + " |");
-    L.push("| リソース読み込み失敗 | " + counts.resourceFailures + " |");
+    L.push("| リソース読み込み失敗 (DOM) | " + counts.resourceFailures + " |");
+    L.push("| HTTPリソース失敗 (4xx/5xx) | " + counts.httpResourceFailures + " |");
+    L.push("| CSP違反 | " + counts.cspViolations + " |");
     L.push(
       "| ロングタスク (50ms超) | " +
         (longTaskActive ? counts.longTasks : "非対応/無効") +
@@ -1529,6 +1858,80 @@
             oneLine(r.url),
         );
       });
+    }
+
+    L.push("");
+    L.push("### HTTPリソース失敗 (4xx/5xx)");
+    L.push("");
+
+    if (data.httpResourceFailures.length === 0) {
+      L.push("なし");
+    } else {
+      data.httpResourceFailures.forEach(function (r) {
+        L.push(
+          "- [" +
+            oneLine(r.time) +
+            "] " +
+            Number(r.status) +
+            " (" +
+            oneLine(r.initiatorType) +
+            ") " +
+            oneLine(r.url),
+        );
+      });
+    }
+
+    L.push("");
+    L.push("### CSP違反");
+    L.push("");
+
+    if (data.cspViolations.length === 0) {
+      L.push("なし");
+    } else {
+      data.cspViolations.forEach(function (c) {
+        L.push(
+          "- [" +
+            oneLine(c.time) +
+            "] " +
+            oneLine(c.directive) +
+            " (" +
+            oneLine(c.disposition) +
+            "): " +
+            oneLine(c.blockedURI),
+        );
+      });
+    }
+
+    L.push("");
+    L.push("### PWA / Service Worker 状態");
+    L.push("");
+    L.push("- isSecureContext: " + pwa.isSecureContext);
+    L.push("- displayMode: " + pwa.displayMode);
+    L.push(
+      "- manifest: " +
+        (pwa.manifestLinks.length > 0
+          ? pwa.manifestLinks
+              .map(function (m) {
+                return (
+                  oneLine(m.href) +
+                  (m.crossOrigin ? " (crossOrigin=" + oneLine(m.crossOrigin) + ")" : "")
+                );
+              })
+              .join(", ")
+          : "(なし)"),
+    );
+    L.push(
+      "- Service Worker controller: " +
+        (pwa.serviceWorkerController
+          ? oneLine(pwa.serviceWorkerController)
+          : "(なし)"),
+    );
+    if (Array.isArray(pwa.serviceWorkerRegistrations)) {
+      L.push(
+        "- Service Worker registrations: " +
+          pwa.serviceWorkerRegistrations.length +
+          "件",
+      );
     }
 
     L.push("");
@@ -1709,7 +2112,7 @@
       );
     };
 
-    appendToPage(btn);
+    appendToUi(btn);
   }
 
   function makeToolButton(label, topPx, handler) {
@@ -1722,22 +2125,24 @@
 
   function setupDiagnosisButtons() {
     if (ENABLE_WATCH_MODE) {
-      appendToPage(makeToolButton("🩺 診断", 60, runManualHealthCheck));
+      appendToUi(makeToolButton("🩺 診断", 60, runManualHealthCheck));
     }
 
     if (ENABLE_AI_REPORT) {
-      appendToPage(makeToolButton("🤖 AIレポート", 110, exportAiReport));
+      appendToUi(makeToolButton("🤖 AIレポート", 110, exportAiReport));
     }
 
     if (persistenceActive()) {
-      appendToPage(makeToolButton("🗑 クリア", 160, clearPersistedData));
+      appendToUi(makeToolButton("🗑 クリア", 160, clearPersistedData));
     }
   }
 
   function exportAiReport() {
-    const text = buildAiReport();
-    downloadText(text, "browser_report_" + Date.now() + ".md");
-    pushAlert("info", "AIレポートを生成しました");
+    fetchServiceWorkerRegistrations().then(function (swRegs) {
+      const text = buildAiReport(swRegs);
+      downloadText(text, "browser_report_" + Date.now() + ".md");
+      pushAlert("info", "AIレポートを生成しました");
+    });
   }
 
   function initDevTools() {

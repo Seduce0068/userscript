@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Android DevTools & Hardened Log Export
 // @namespace    https://github.com/Seduce0068/userscript
-// @version      1.5.2
+// @version      1.6.0
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/Android%20DevTools%20%26%20Hardened%20Log%20Export.js
 // @description  Hardened log export and diagnostic report.
