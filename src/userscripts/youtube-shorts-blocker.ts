@@ -13,7 +13,7 @@
    *      Shortsリンクのクリック捕捉の3層で拾う
    *    - 置換は location.replace を使い、履歴にShortsを残さない
    * ------------------------------------------------------------- */
-  const SHORTS_PATH = /^\/shorts\/([A-Za-z0-9_-]{6,})/;
+  const SHORTS_PATH = /^\/shorts\/([A-Za-z0-9_-]{6,})(?:\/|$)/;
 
   function shortsIdFromPath(pathname) {
     const m = pathname.match(SHORTS_PATH);
@@ -110,11 +110,13 @@
    *    - 履歴ページ（/feed/history）だけは対象外にする
    * ------------------------------------------------------------- */
   function updateHistoryFlag() {
-    const off = location.pathname === '/feed/history';
+    const root = document.documentElement;
+    if (!root) return;
+    const off = location.pathname === '/feed/history' || location.pathname.startsWith('/feed/history/');
     if (off) {
-      document.documentElement.setAttribute('data-shorts-block', 'off');
+      root.setAttribute('data-shorts-block', 'off');
     } else {
-      document.documentElement.removeAttribute('data-shorts-block');
+      root.removeAttribute('data-shorts-block');
     }
   }
   updateHistoryFlag();
@@ -150,25 +152,32 @@
 
   function injectStyle() {
     if (document.getElementById('shorts-blocker-style')) return;
+    const container = document.head || document.documentElement;
+    if (!container) return;
     const style = document.createElement('style');
     style.id = 'shorts-blocker-style';
     style.textContent = css;
-    (document.head || document.documentElement).appendChild(style);
+    container.appendChild(style);
     log('style injected');
   }
 
   if (document.head) {
     injectStyle();
   } else {
+    const observeTarget = document.documentElement || document;
     const headObserver = new MutationObserver(() => {
+      updateHistoryFlag();
       if (document.head) {
         injectStyle();
         headObserver.disconnect();
       }
     });
-    headObserver.observe(document.documentElement, { childList: true });
+    headObserver.observe(observeTarget, { childList: true, subtree: observeTarget === document });
   }
-  document.addEventListener('DOMContentLoaded', injectStyle);
+  document.addEventListener('DOMContentLoaded', () => {
+    updateHistoryFlag();
+    injectStyle();
+  });
 
   // 初回ロード時のリダイレクト
   redirectIfShorts();
