@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Force PWA Everywhere (Full Custom)
 // @namespace    force-pwa-everywhere-full
-// @version      3.1.0
+// @version      3.1.1
 // @updateURL    https://github.com/Seduce0068/userscript/raw/master/Force%20PWA%20Everywhere.js
 // @downloadURL  https://github.com/Seduce0068/userscript/raw/master/Force%20PWA%20Everywhere.js
 // @description  PWA manifestを動的に注入し、ユーザー操作でインストールプロンプトを表示します。
@@ -277,21 +277,47 @@
         continue;
       }
       score += parseSizes(link.getAttribute("sizes"));
-      candidates.push({ href: link.href, score });
+      const safeLinkUrl = resolveSafeIconUrl(link.href);
+      if (safeLinkUrl) {
+        candidates.push({ href: safeLinkUrl.href, score });
+      }
     }
     const tile = metaContent('meta[name="msapplication-TileImage"]');
     if (tile) {
-      candidates.push({
-        href: new URL(tile, location.href).href,
-        score: 500
-      });
+      const safeTileUrl = resolveSafeIconUrl(tile);
+      if (safeTileUrl) {
+        candidates.push({
+          href: safeTileUrl.href,
+          score: 500
+        });
+      }
     }
     candidates.sort((a, b) => b.score - a.score);
     return candidates;
   };
+  const resolveSafeIconUrl = (rawUrl) => {
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl, location.href);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed;
+    }
+    if (parsed.protocol === "data:" && /^data:image\//i.test(parsed.href)) {
+      return parsed;
+    }
+    return null;
+  };
   const loadImage = (url) => new Promise((resolve) => {
+    const absolute = resolveSafeIconUrl(url);
+    if (!absolute) {
+      resolve(null);
+      return;
+    }
     const image = new Image();
-    const absolute = new URL(url, location.href);
     if (absolute.origin !== location.origin) {
       image.crossOrigin = "anonymous";
     }

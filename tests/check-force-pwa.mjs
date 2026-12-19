@@ -53,8 +53,14 @@ for (const needle of [
   'userChoice',
   'cspBlocked',
   'use-credentials',
+  'resolveSafeIconUrl',
 ]) {
   if (!text.includes(needle)) errors.push('必須の実装がありません: ' + needle);
+}
+
+
+for (const pattern of [/\beval\s*\(/, /new\s+Function\s*\(/, /document\.write\s*\(/, /\.innerHTML\s*=/]) {
+  if (pattern.test(text)) errors.push('禁止パターンを検出しました: ' + pattern);
 }
 
 if (errors.length) {
