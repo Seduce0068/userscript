@@ -253,4 +253,62 @@ const check = (cond, msg) => {
   check(!code.includes('__GEMINI_SAFE_AUTO_APPROVE_TEST__'), 'Production bundle has no test-only bypass hook');
 }
 
+// 7. Positive: Japanese MCP permission card -> clicks 常に許可 once, never 今回のみ許可 or 許可しない
+{
+  const { handles, flushAllTimers } = runInDom((body, El) => {
+    const card = new El('div');
+    card.appendChild(new El('p', 'Pc Bridge Mcp'));
+    card.appendChild(new El('p', 'Gemini に pc.dsh run start の使用を許可しますか？'));
+    card.appendChild(new El('p', 'Geminiにこのアプリでの操作を許可し、次回以降は確認しないようにします。'));
+    const denyBtn = new El('button', '許可しない');
+    const onceBtn = new El('button', '今回のみ許可');
+    const alwaysBtn = new El('button', '常に許可');
+    card.appendChild(denyBtn);
+    card.appendChild(onceBtn);
+    card.appendChild(alwaysBtn);
+    body.appendChild(card);
+    return { denyBtn, onceBtn, alwaysBtn };
+  });
+  flushAllTimers();
+  check(handles.alwaysBtn.clickCount === 1, 'MCP Japanese card clicks 常に許可 once');
+  check(handles.onceBtn.clickCount === 0, 'MCP Japanese card never clicks 今回のみ許可');
+  check(handles.denyBtn.clickCount === 0, 'MCP Japanese card never clicks 許可しない');
+}
+
+// 8. Positive: English MCP permission card -> clicks Always allow once
+{
+  const { handles, flushAllTimers } = runInDom((body, El) => {
+    const dialog = new El('div', '', { role: 'dialog' });
+    dialog.appendChild(new El('p', 'Let Gemini use pc.dsh run start? Choose to let Gemini take action on this app without asking again.'));
+    const denyBtn = new El('button', "Don't allow");
+    const onceBtn = new El('button', 'Allow once');
+    const alwaysBtn = new El('button', 'Always allow');
+    dialog.appendChild(denyBtn);
+    dialog.appendChild(onceBtn);
+    dialog.appendChild(alwaysBtn);
+    body.appendChild(dialog);
+    return { denyBtn, onceBtn, alwaysBtn };
+  });
+  flushAllTimers();
+  check(handles.alwaysBtn.clickCount === 1, 'MCP English card clicks Always allow once');
+  check(handles.onceBtn.clickCount === 0, 'MCP English card never clicks Allow once');
+  check(handles.denyBtn.clickCount === 0, "MCP English card never clicks Don't allow");
+}
+
+// 9. Negative: MCP button label without MCP marker must NOT be clicked
+{
+  const { handles, flushAllTimers } = runInDom((body, El) => {
+    const card = new El('div');
+    card.appendChild(new El('p', 'この操作を続行してもよろしいですか？'));
+    const denyBtn = new El('button', '許可しない');
+    const alwaysBtn = new El('button', '常に許可');
+    card.appendChild(denyBtn);
+    card.appendChild(alwaysBtn);
+    body.appendChild(card);
+    return { alwaysBtn };
+  });
+  flushAllTimers();
+  check(handles.alwaysBtn.clickCount === 0, 'MCP button is not clicked when card only has task marker');
+}
+
 console.log(`PASS: check-gemini-safe-auto-approve (${assertions} assertions)`);
