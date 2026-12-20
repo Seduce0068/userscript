@@ -154,7 +154,7 @@ const check = (cond, msg) => {
   }
 }
 
-// 2. Policy classifier is strictly Fail-Closed & enforces strong ^...$ anchor + non-catch-all validation
+// 2. Policy classifier is strictly Fail-Closed & enforces strong ^...$ anchor + canary catch-all validation
 {
   const defaultCfg = parseDaemonConfig({}, []);
   check(defaultCfg.mode === 'notify-only', 'Default mode is notify-only');
@@ -210,7 +210,7 @@ const check = (cond, msg) => {
     'Japanese deny keyword (送信) blocks auto-allow'
   );
 
-  // Weak/unanchored/catch-all allow patterns are rejected at config parse AND skipped in classifier
+  // Weak/unanchored/catch-all allow patterns (including equivalent variants & overly broad dangerous prefixes)
   for (const badPattern of [
     'pc-cli status',
     '^pc-cli status|whatever$',
@@ -220,10 +220,23 @@ const check = (cond, msg) => {
     '^.+$',
     '^(?:.*)$',
     '^[\\s\\S]*$',
+    '^(.*)$',
+    '^(.+)$',
+    '^(?:$|.*)$',
+    '^(?:a|.*)$',
+    '^.*?$',
+    '^.{0,}$',
+    '^[^]*$',
+    '^[\\d\\D]*$',
+    '^(?:.|\\n)*$',
+    '^[\\s\\S]+?$',
+    '^rm .*$',
+    '^cat .*$',
+    '^curl .*$',
   ]) {
     assert.throws(
       () => parseDaemonConfig({ GEMINI_APPROVER_ALLOW_PATTERNS: badPattern }, []),
-      /must be anchored/
+      /GEMINI_APPROVER_ALLOW_PATTERNS/
     );
     assertions += 1;
   }
@@ -235,6 +248,11 @@ const check = (cond, msg) => {
     /^pc-cli status$/m,
     /^.*$/i,
     /^.+$/i,
+    /^(.*)$/i,
+    /^(?:$|.*)$/i,
+    /^.*?$/i,
+    /^.{0,}$/i,
+    /^[\d\D]*$/i,
   ]) {
     const manualBadCfg = { ...autoCfgEmpty, allowPatterns: [badRegex] };
     check(
@@ -245,7 +263,11 @@ const check = (cond, msg) => {
   }
 
   assert.throws(() => parsePatternList('[null]'), /non-empty strings/);
-  assertions += 1;
+  assert.throws(
+    () => parseDaemonConfig({ GEMINI_APPROVER_ALLOW_PATTERNS: '[broken json' }, []),
+    /Invalid JSON in GEMINI_APPROVER_ALLOW_PATTERNS/
+  );
+  assertions += 2;
 
   const invalidKindsCfg = parseDaemonConfig(
     { GEMINI_APPROVER_MODE: 'auto-allow', GEMINI_APPROVER_ALLOW_KINDS: 'invalid-kind' },
@@ -254,7 +276,7 @@ const check = (cond, msg) => {
   check(invalidKindsCfg.allowKinds.length === 0, 'Invalid ALLOW_KINDS fails closed to empty array');
 }
 
-// 3. H1: Shell metacharacters, multiline/tab commands, git mutations & all obfuscated destructive variants are blocked
+// 3. H1: Shell metacharacters, multiline/tab commands, git global-option mutations & all obfuscated destructive variants are blocked
 {
   const anchoredCfg = parseDaemonConfig(
     {
@@ -263,16 +285,19 @@ const check = (cond, msg) => {
       GEMINI_APPROVER_ALLOW_PATTERNS: JSON.stringify([
         '^pc-cli .*$',
         '^echo .*$',
-        '^rm .*$',
-        '^r.*$',
+        '^rm --recurs.*$',
+        '^rm -r"f".*$',
+        '^rm -"rf".*$',
+        '^r\\\\m .*$',
+        "^r'm' .*$",
         '^chmod .*$',
         '^git .*$',
         '^env .*$',
         '^timeout .*$',
         '^exec .*$',
         '^ssh .*$',
-        '^curl .*$',
-        '^cat .*$',
+        '^curl .*https://e/.*$',
+        '^cat <.*$',
         '^sh .*$',
         '^bash .*$',
         '^\\(.*$',
@@ -302,8 +327,12 @@ const check = (cond, msg) => {
     'Read-only git branch --show-current is auto-allowed'
   );
   check(
-    classifyApprovalCard({ ...safeCard, codeText: 'git diff --stat' }, anchoredCfg).action === 'auto-allow',
-    'Read-only git diff --stat is auto-allowed'
+    classifyApprovalCard({ ...safeCard, codeText: 'git -C . branch --list main' }, anchoredCfg).action === 'auto-allow',
+    'Read-only git -C . branch --list main is auto-allowed'
+  );
+  check(
+    classifyApprovalCard({ ...safeCard, codeText: 'git --no-pager diff --stat' }, anchoredCfg).action === 'auto-allow',
+    'Read-only git --no-pager diff --stat is auto-allowed'
   );
 
   const bypassCommands = [
@@ -339,13 +368,26 @@ const check = (cond, msg) => {
     'chmod 666 /tmp/x',
     'chmod -R 777 /tmp/x',
     'git push --force origin main',
+    'git -C . push -f origin main',
     'git reset --hard HEAD~1',
+    'git -C . reset --hard HEAD~1',
+    'git -C . clean -fd',
     'git branch -D feat-old',
+    'git -C . branch -D main',
+    'git --git-dir=.git branch -D main',
+    'git -c core.hooksPath=/tmp/x branch -D main',
+    'git -c core.sshCommand=evil status',
+    'git branch --color new-branch',
+    'git branch --column new-branch',
+    'git branch -uorigin/main',
     'git branch -m old new',
     'git branch new-feature',
     'git diff --output=/tmp/leaked.patch',
+    'git -C . diff --output=/tmp/leaked.patch',
+    'git --no-pager diff --output /tmp/leaked.patch',
     'git diff --ext-diff',
-    'git log --textconv -n 1',
+    'git --no-pager log --textconv -n 1',
+    'git --git-dir=.git show --ext-diff',
   ];
   for (const cmd of bypassCommands) {
     const res = classifyApprovalCard({ ...safeCard, codeText: cmd }, anchoredCfg);
