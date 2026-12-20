@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
-import { redactSecrets } from './audit.mjs';
+import { redactSecrets, sanitizeUrl } from './audit.mjs';
+
+const MAX_CAPTURED_OUTPUT_BYTES = 8192;
+const SIGKILL_GRACE_MS = 200;
 
 export class NotificationDeduplicator {
   constructor(ttlMs = 30 * 60 * 1000) {
@@ -17,6 +20,10 @@ export class NotificationDeduplicator {
     return true;
   }
 
+  forget(key) {
+    this.seen.delete(key);
+  }
+
   prune(now = Date.now()) {
     for (const [k, expiresAt] of this.seen.entries()) {
       if (expiresAt <= now) {
@@ -26,7 +33,12 @@ export class NotificationDeduplicator {
   }
 }
 
-const defaultExecShellCommand = (cmd, { env, stdinText, timeoutMs }) =>
+const appendBounded = (current, chunk) => {
+  if (current.length >= MAX_CAPTURED_OUTPUT_BYTES) return current;
+  return (current + String(chunk)).slice(0, MAX_CAPTURED_OUTPUT_BYTES);
+};
+
+export const defaultExecShellCommand = (cmd, { env, stdinText, timeoutMs }) =>
   new Promise((resolve, reject) => {
     const child = spawn('sh', ['-c', cmd], {
       env,
@@ -35,37 +47,68 @@ const defaultExecShellCommand = (cmd, { env, stdinText, timeoutMs }) =>
 
     let stdout = '';
     let stderr = '';
-    let timedOut = false;
+    let settled = false;
+    let killTimer = null;
+
+    const finish = (err, result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (err) {
+        reject(err);
+      } else {
+        resolve(result);
+      }
+    };
 
     const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGTERM');
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore if already exited.
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore if already exited.
+        }
+        finish(new Error(`Notify command timed out after ${timeoutMs}ms`));
+      }, SIGKILL_GRACE_MS);
+      if (typeof killTimer.unref === 'function') {
+        killTimer.unref();
+      }
     }, timeoutMs);
 
-    child.stdout.on('data', (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr += String(chunk);
-    });
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (timedOut) {
-        reject(new Error(`Notify command timed out after ${timeoutMs}ms`));
-        return;
-      }
-      if (code !== 0) {
-        reject(new Error(`Notify command exited with code ${code}: ${stderr.trim()}`));
-        return;
-      }
-      resolve({ stdout: stdout.trim(), stderr: stderr.trim() });
+    // Commands like notify-send or true may exit without reading stdin; ignore EPIPE.
+    child.stdin.on('error', (err) => {
+      if (err && err.code === 'EPIPE') return;
     });
 
-    child.stdin.end(stdinText);
+    child.stdout.on('data', (chunk) => {
+      stdout = appendBounded(stdout, chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr = appendBounded(stderr, chunk);
+    });
+    child.on('error', (err) => {
+      finish(err);
+    });
+    child.on('close', (code) => {
+      if (code !== 0) {
+        const safeErr = redactSecrets(stderr.trim(), 200);
+        finish(new Error(`Notify command exited with code ${code}${safeErr ? `: ${safeErr}` : ''}`));
+        return;
+      }
+      finish(null, { stdout: stdout.trim(), stderr: stderr.trim() });
+    });
+
+    try {
+      child.stdin.end(stdinText);
+    } catch {
+      // Ignore synchronous write errors if child already exited.
+    }
   });
 
 /**
@@ -92,11 +135,12 @@ export const createNotifier = ({
 
       const title = redactSecrets(payload?.title || 'Gemini 承認待ち', 120);
       const body = redactSecrets(payload?.body || '', 300);
-      const url = String(payload?.url || '');
+      const url = sanitizeUrl(payload?.url || '');
       const fingerprint = String(payload?.fingerprint || '');
+      const reason = redactSecrets(payload?.reason || '', 120);
 
       if (!notifyCmd) {
-        return { sent: false, reason: 'no-notify-cmd', dedupKey, title, body };
+        return { sent: false, reason: 'no-notify-cmd', dedupKey, title, body, url };
       }
 
       const safePayload = {
@@ -105,7 +149,7 @@ export const createNotifier = ({
         body,
         url,
         fingerprint,
-        reason: payload?.reason || '',
+        reason,
         ts: new Date(now).toISOString(),
       };
 
@@ -118,13 +162,19 @@ export const createNotifier = ({
         GEMINI_NOTIFY_FINGERPRINT: fingerprint,
       };
 
-      await execFn(notifyCmd, {
-        env,
-        stdinText: `${JSON.stringify(safePayload)}\n`,
-        timeoutMs,
-      });
+      try {
+        await execFn(notifyCmd, {
+          env,
+          stdinText: `${JSON.stringify(safePayload)}\n`,
+          timeoutMs,
+        });
+      } catch (err) {
+        // Roll back deduplication so failed notifications can retry on the next cycle.
+        dedup.forget(dedupKey);
+        throw err;
+      }
 
-      return { sent: true, reason: 'ok', dedupKey, title, body };
+      return { sent: true, reason: 'ok', dedupKey, title, body, url };
     },
   };
 };

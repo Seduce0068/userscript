@@ -2,16 +2,16 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export const DEFAULT_DENY_PATTERNS = [
-  /\brm\s+-[a-z]*r[a-z]*f\b/i,
   /\bsudo\b/i,
-  /\bmkfs\b/i,
-  /\bdd\s+if=/i,
-  /\bchmod\s+777\b/i,
-  /\bcurl\b[^|\n]*\|\s*(ba)?sh\b/i,
-  /--force(-with-lease)?\b/i,
+  /\bmkfs(?:\.[a-z0-9]+)?\b/i,
+  /\bdd\s+(?:if|of)=/i,
+  /\b(?:curl|wget)\b[^|\n]*\|\s*(?:\/[a-z0-9/_-]*\/)?(?:ba|da|z)?sh\b/i,
+  /--force(?:-with-lease)?\b/i,
+  /\bgit\s+reset\s+--hard\b/i,
+  /\bgit\s+clean\s+-[a-z]*f/i,
   /\bdrop\s+table\b/i,
   /\b(delete|remove|trash|purge|destroy)\b/i,
-  /\b(send\s+email|publish|purchase|checkout|payment|transfer)\b/i,
+  /\b(send\s+(?:an?\s+)?email|publish|purchase|checkout|payment|transfer)\b/i,
   /(送信|送付|削除|公開|購入|決済|支払い|送金|パスワード|認証情報)/,
 ];
 
@@ -23,6 +23,63 @@ const DEFAULT_SWEEP_LIMIT = 5;
 const MAX_SWEEP_LIMIT = 10;
 const DEFAULT_SETTLE_MS = 500;
 const DEFAULT_NOTIFY_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * 順序・結合・長形式に依存しない破壊的シェルコマンド検出（rm -rf/-fr/-r -f/--recursive -f、chmod -R 777 等）。
+ */
+export const detectDestructiveShellCommand = (text) => {
+  const segments = String(text || '')
+    .split(/[;\n|&]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const segment of segments) {
+    const tokens = segment.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+
+    // Leading env assignments (e.g., FOO=bar rm -fr ...) or command prefix
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+      idx += 1;
+    }
+    if (tokens[idx] === 'command' || tokens[idx] === 'env') {
+      idx += 1;
+    }
+    if (idx >= tokens.length) continue;
+
+    const cmd = tokens[idx].replace(/^.*\//, '').toLowerCase();
+    const args = tokens.slice(idx + 1);
+
+    if (cmd === 'rm') {
+      let hasRecursive = false;
+      let hasForce = false;
+      for (const arg of args) {
+        if (arg === '--') break;
+        if (arg === '--recursive') {
+          hasRecursive = true;
+        } else if (arg === '--force') {
+          hasForce = true;
+        } else if (/^-[A-Za-z]+$/.test(arg)) {
+          const flags = arg.slice(1);
+          if (flags.includes('r') || flags.includes('R')) hasRecursive = true;
+          if (flags.includes('f')) hasForce = true;
+        }
+      }
+      if (hasRecursive && hasForce) {
+        return { matched: true, pattern: 'rm-recursive-force' };
+      }
+    }
+
+    if (cmd === 'chmod') {
+      const hasWorldWritable = args.some((arg) => /^0?777$/.test(arg) || /^[augo]*\+[rwx]*w/.test(arg));
+      if (hasWorldWritable) {
+        return { matched: true, pattern: 'chmod-world-writable' };
+      }
+    }
+  }
+
+  return { matched: false, pattern: null };
+};
 
 export const parsePatternList = (raw) => {
   if (!raw || typeof raw !== 'string') return [];
@@ -66,12 +123,23 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
   const profileDir = env.GEMINI_APPROVER_PROFILE_DIR || join(stateDir, 'chromium-profile');
   const pauseFile = env.GEMINI_APPROVER_PAUSE_FILE || join(stateDir, 'PAUSE');
   const auditLogPath = env.GEMINI_APPROVER_AUDIT_LOG || join(stateDir, 'audit.jsonl');
+  const authLostMarkerFile =
+    env.GEMINI_APPROVER_AUTH_MARKER_FILE || join(stateDir, 'auth-lost.marker');
 
-  const rawKinds = String(env.GEMINI_APPROVER_ALLOW_KINDS || 'task,mcp')
-    .split(',')
-    .map((k) => k.trim().toLowerCase())
-    .filter((k) => k === 'task' || k === 'mcp');
-  const allowKinds = rawKinds.length > 0 ? Array.from(new Set(rawKinds)) : ['task', 'mcp'];
+  // Fail-Closed: 未指定時のみ既定 ['task', 'mcp']。明示指定が空または不正値なら [] に倒す。
+  let allowKinds;
+  if (env.GEMINI_APPROVER_ALLOW_KINDS === undefined) {
+    allowKinds = ['task', 'mcp'];
+  } else {
+    allowKinds = Array.from(
+      new Set(
+        String(env.GEMINI_APPROVER_ALLOW_KINDS)
+          .split(',')
+          .map((k) => k.trim().toLowerCase())
+          .filter((k) => k === 'task' || k === 'mcp')
+      )
+    );
+  }
 
   const allowPatterns = parsePatternList(env.GEMINI_APPROVER_ALLOW_PATTERNS);
   const extraDenyPatterns = parsePatternList(env.GEMINI_APPROVER_DENY_PATTERNS);
@@ -86,6 +154,7 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
     profileDir,
     pauseFile,
     auditLogPath,
+    authLostMarkerFile,
     notifyCmd: env.GEMINI_APPROVER_NOTIFY_CMD ? String(env.GEMINI_APPROVER_NOTIFY_CMD).trim() : '',
     notifyTimeoutMs: clampInt(env.GEMINI_APPROVER_NOTIFY_TIMEOUT_MS, 10000, 1000, 60000),
     notifyTtlMs: clampInt(env.GEMINI_APPROVER_NOTIFY_TTL_MS, DEFAULT_NOTIFY_TTL_MS, 10000, 86400000),
@@ -103,6 +172,7 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
       100,
       50000
     ),
+    chromiumSandbox: env.GEMINI_APPROVER_CHROMIUM_SANDBOX !== 'false',
     allowKinds,
     allowPatterns,
     denyPatterns,
@@ -136,6 +206,15 @@ export const classifyApprovalCard = (card, config, options = {}) => {
     return { action: 'notify-only', reason: 'code-too-large' };
   }
 
+  const destructive = detectDestructiveShellCommand(combined);
+  if (destructive.matched) {
+    return {
+      action: 'notify-only',
+      reason: 'matched-deny-pattern',
+      matchedPattern: destructive.pattern,
+    };
+  }
+
   const denyPatterns = config.denyPatterns || DEFAULT_DENY_PATTERNS;
   for (const pattern of denyPatterns) {
     if (pattern.test(combined)) {
@@ -166,13 +245,24 @@ export const classifyApprovalCard = (card, config, options = {}) => {
 };
 
 export const detectAuthLost = (url, pageText = '') => {
-  const normalizedUrl = String(url || '').toLowerCase();
-  if (
-    normalizedUrl.includes('accounts.google.com') ||
-    normalizedUrl.includes('/servicelogin') ||
-    normalizedUrl.includes('/v3/signin')
-  ) {
-    return { authLost: true, reason: 'redirected-to-google-signin' };
+  let parsed = null;
+  try {
+    parsed = new URL(String(url || ''));
+  } catch {
+    parsed = null;
+  }
+
+  if (parsed) {
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (
+      host === 'accounts.google.com' ||
+      host.endsWith('.accounts.google.com') ||
+      path.includes('/servicelogin') ||
+      path.includes('/v3/signin')
+    ) {
+      return { authLost: true, reason: 'redirected-to-google-signin' };
+    }
   }
 
   const text = String(pageText || '');

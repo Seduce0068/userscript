@@ -1,83 +1,193 @@
 #!/usr/bin/env node
-import { access, mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { access, chmod, mkdir, unlink, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium } from 'playwright';
 import { appendAuditEntry, redactSecrets } from './audit.mjs';
 import { loadBrowserScannerInitScript } from './browser-scanner.mjs';
 import { createNotifier } from './notifier.mjs';
 import { classifyApprovalCard, detectAuthLost, parseDaemonConfig } from './policy.mjs';
 
-const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+export const abortableSleep = (ms, signal) =>
+  new Promise((resolvePromise) => {
+    if (signal?.aborted) {
+      resolvePromise();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolvePromise();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolvePromise();
+    }, ms);
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 
-const fileExists = async (path) => {
+/**
+ * Fail-Closed PAUSE キルスイッチ判定。
+ * ENOENT のみ「未停止」とみなし、ファイル存在・EACCES・その他エラーはすべて paused=true に倒す。
+ */
+export const isPauseActive = async (pauseFile) => {
   try {
-    await access(path);
+    await access(pauseFile);
     return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return false;
+    }
+    return true;
+  }
+};
+
+const hasMarkerFile = async (markerFile) => {
+  try {
+    await access(markerFile);
+    return true;
+  } catch (err) {
+    return !(err && err.code === 'ENOENT');
+  }
+};
+
+const writeMarkerFile = async (markerFile, content) => {
+  await mkdir(dirname(markerFile), { recursive: true, mode: 0o700 });
+  await writeFile(markerFile, content, { encoding: 'utf8', mode: 0o600 });
+  try {
+    await chmod(markerFile, 0o600);
   } catch {
-    return false;
+    // Ignore on filesystems without POSIX chmod.
+  }
+};
+
+const clearMarkerFile = async (markerFile) => {
+  try {
+    await unlink(markerFile);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      // Ignore cleanup errors when clearing auth marker.
+    }
+  }
+};
+
+const ensurePrivateDir = async (dirPath) => {
+  await mkdir(dirPath, { recursive: true, mode: 0o700 });
+  try {
+    await chmod(dirPath, 0o700);
+  } catch {
+    // Ignore on filesystems without POSIX chmod.
+  }
+};
+
+const safeNotify = async (notifier, auditLogPath, payload) => {
+  try {
+    return await notifier.notify(payload);
+  } catch (err) {
+    const safeError = redactSecrets(err?.message || String(err), 200);
+    await appendAuditEntry(auditLogPath, {
+      event: 'notify-failed',
+      targetEvent: payload?.event || 'unknown',
+      fingerprint: payload?.fingerprint || '',
+      error: safeError,
+    }).catch(() => {});
+    return { sent: false, reason: 'notify-failed', error: safeError };
   }
 };
 
 const collectSidebarThreads = async (page, limit) => {
-  return page.evaluate((maxItems) => {
-    const anchors = Array.from(document.querySelectorAll('a[href^="/app/"]'));
-    const seen = new Set();
-    const threads = [];
-    for (const a of anchors) {
-      const href = a.getAttribute('href') || '';
-      if (!href || href === '/app' || href === '/app/' || seen.has(href)) continue;
-      seen.add(href);
-      const text = (a.textContent || '').replace(/\s+/g, ' ').trim();
-      const hasSpinner = Boolean(
-        a.querySelector('[role="progressbar"], .loading, .spinner, mat-spinner, svg.animate-spin')
-      );
-      threads.push({
-        href,
-        title: text.slice(0, 120),
-        active: hasSpinner,
-      });
-      if (threads.length >= maxItems) break;
-    }
-    return threads;
-  }, limit);
+  try {
+    return await page.evaluate((maxItems) => {
+      const anchors = Array.from(document.querySelectorAll('a[href^="/app/"]'));
+      const seen = new Set();
+      const threads = [];
+      for (const a of anchors) {
+        const href = a.getAttribute('href') || '';
+        if (!href || href === '/app' || href === '/app/' || seen.has(href)) continue;
+        seen.add(href);
+        const text = (a.textContent || '').replace(/\s+/g, ' ').trim();
+        const hasSpinner = Boolean(
+          a.querySelector('[role="progressbar"], .loading, .spinner, mat-spinner, svg.animate-spin')
+        );
+        threads.push({
+          href,
+          title: text.slice(0, 120),
+          active: hasSpinner,
+        });
+        if (threads.length >= maxItems) break;
+      }
+      return threads;
+    }, limit);
+  } catch {
+    return [];
+  }
 };
 
 const scanPageCards = async (page) => {
-  return page.evaluate(() => {
-    const core = globalThis.__geminiApprovalCore;
-    if (!core || typeof core.scanConfirmationCards !== 'function') {
-      return [];
-    }
-    const matches = core.scanConfirmationCards(document, window);
-    return matches.map((m) => ({
-      kind: m.kind,
-      allowLabel: m.allowLabel,
-      bodyText: m.bodyText,
-      codeText: m.codeText,
-      fingerprint: m.fingerprint,
-    }));
-  });
+  try {
+    return await page.evaluate(() => {
+      const core = globalThis.__geminiApprovalCore;
+      if (!core || typeof core.scanConfirmationCards !== 'function') {
+        return [];
+      }
+      const matches = core.scanConfirmationCards(document, window);
+      return matches.map((m) => ({
+        kind: m.kind,
+        allowLabel: m.allowLabel,
+        bodyText: m.bodyText,
+        codeText: m.codeText,
+        fingerprint: m.fingerprint,
+      }));
+    });
+  } catch {
+    return [];
+  }
 };
 
-const clickVerifiedCard = async (page, fingerprint, settleMs) => {
-  await sleep(settleMs);
-  return page.evaluate((targetFingerprint) => {
-    const core = globalThis.__geminiApprovalCore;
-    if (!core || typeof core.scanConfirmationCards !== 'function') {
-      return { clicked: false, reason: 'core-missing' };
-    }
-    const matches = core.scanConfirmationCards(document, window);
-    const hit = matches.find((m) => m.fingerprint === targetFingerprint);
-    if (!hit) {
-      return { clicked: false, reason: 'card-disappeared-on-revalidation' };
-    }
-    hit.allowBtn.click();
-    return { clicked: true, reason: 'ok' };
-  }, fingerprint);
+export const clickVerifiedCard = async (
+  page,
+  fingerprint,
+  settleMs,
+  { pauseFile, signal, checkPaused = isPauseActive } = {}
+) => {
+  await abortableSleep(settleMs, signal);
+  if (signal?.aborted) {
+    return { clicked: false, reason: 'aborted' };
+  }
+  if (pauseFile && (await checkPaused(pauseFile))) {
+    return { clicked: false, reason: 'paused-kill-switch' };
+  }
+  try {
+    return await page.evaluate((targetFingerprint) => {
+      const core = globalThis.__geminiApprovalCore;
+      if (!core || typeof core.scanConfirmationCards !== 'function') {
+        return { clicked: false, reason: 'core-missing' };
+      }
+      const matches = core.scanConfirmationCards(document, window);
+      const hit = matches.find((m) => m.fingerprint === targetFingerprint);
+      if (!hit) {
+        return { clicked: false, reason: 'card-disappeared-on-revalidation' };
+      }
+      hit.allowBtn.click();
+      return { clicked: true, reason: 'ok' };
+    }, fingerprint);
+  } catch {
+    return { clicked: false, reason: 'evaluate-failed' };
+  }
 };
 
-const processCurrentPage = async (page, config, notifier, handledClicks) => {
+export const processCurrentPage = async (
+  page,
+  config,
+  notifier,
+  handledClicks,
+  {
+    signal,
+    checkPaused = isPauseActive,
+    scanCards = scanPageCards,
+    clickCard = clickVerifiedCard,
+  } = {}
+) => {
   const url = page.url();
   const pageTitle = await page.title().catch(() => '');
   const bodySnippet = await page
@@ -86,26 +196,45 @@ const processCurrentPage = async (page, config, notifier, handledClicks) => {
 
   const auth = detectAuthLost(url, bodySnippet);
   if (auth.authLost) {
+    const alreadyNotified = config.authLostMarkerFile
+      ? await hasMarkerFile(config.authLostMarkerFile)
+      : false;
+
     await appendAuditEntry(config.auditLogPath, {
       event: 'auth-lost',
       reason: auth.reason,
       url,
+      suppressedByMarker: alreadyNotified,
     });
-    await notifier.notify({
-      event: 'auth-lost',
-      dedupKey: `auth-lost:${auth.reason}`,
-      title: 'Gemini 監視デーモン: 再ログインが必要です',
-      body: `認証切れを検知したため巡回を停止しました (${auth.reason})。--login-only で再ログインしてください。`,
-      url,
-      reason: auth.reason,
-    });
+
+    if (!alreadyNotified) {
+      const notifyRes = await safeNotify(notifier, config.auditLogPath, {
+        event: 'auth-lost',
+        dedupKey: `auth-lost:${auth.reason}`,
+        title: 'Gemini 監視デーモン: 再ログインが必要です',
+        body: `認証切れを検知したため巡回を停止しました (${auth.reason})。--login-only で再ログインしてください。`,
+        url,
+        reason: auth.reason,
+      });
+      if (config.authLostMarkerFile && notifyRes.reason !== 'notify-failed') {
+        await writeMarkerFile(
+          config.authLostMarkerFile,
+          `${new Date().toISOString()} ${auth.reason}\n`
+        );
+      }
+    }
     return { authLost: true, cardCount: 0 };
   }
 
-  const paused = await fileExists(config.pauseFile);
-  const cards = await scanPageCards(page);
+  if (config.authLostMarkerFile) {
+    await clearMarkerFile(config.authLostMarkerFile);
+  }
+
+  const cards = await scanCards(page);
 
   for (const card of cards) {
+    if (signal?.aborted) break;
+    const paused = await checkPaused(config.pauseFile);
     const decision = classifyApprovalCard(card, config, { paused });
     const excerpt = redactSecrets(card.codeText || card.bodyText, 240);
 
@@ -113,7 +242,11 @@ const processCurrentPage = async (page, config, notifier, handledClicks) => {
       if (handledClicks.has(card.fingerprint)) {
         continue;
       }
-      const clickResult = await clickVerifiedCard(page, card.fingerprint, config.settleMs);
+      const clickResult = await clickCard(page, card.fingerprint, config.settleMs, {
+        pauseFile: config.pauseFile,
+        signal,
+        checkPaused,
+      });
       if (clickResult.clicked) {
         handledClicks.add(card.fingerprint);
       }
@@ -127,10 +260,21 @@ const processCurrentPage = async (page, config, notifier, handledClicks) => {
         threadTitle: pageTitle,
         excerpt,
       });
+      if (!clickResult.clicked && clickResult.reason === 'paused-kill-switch') {
+        await safeNotify(notifier, config.auditLogPath, {
+          event: 'approval-pending',
+          dedupKey: `pending:${card.fingerprint}`,
+          fingerprint: card.fingerprint,
+          title: `Gemini 承認待ち (${card.kind})`,
+          body: `[paused-kill-switch] ${pageTitle || 'Gemini'} — ${excerpt}`,
+          url,
+          reason: 'paused-kill-switch',
+        });
+      }
       continue;
     }
 
-    const notifyResult = await notifier.notify({
+    const notifyResult = await safeNotify(notifier, config.auditLogPath, {
       event: 'approval-pending',
       dedupKey: `pending:${card.fingerprint}`,
       fingerprint: card.fingerprint,
@@ -161,8 +305,8 @@ const processCurrentPage = async (page, config, notifier, handledClicks) => {
 
 export const runDaemon = async (env = process.env, argv = process.argv.slice(2)) => {
   const config = parseDaemonConfig(env, argv);
-  await mkdir(config.stateDir, { recursive: true, mode: 0o700 });
-  await mkdir(config.profileDir, { recursive: true, mode: 0o700 });
+  await ensurePrivateDir(config.stateDir);
+  await ensurePrivateDir(config.profileDir);
 
   const initScript = await loadBrowserScannerInitScript();
   const notifier = createNotifier({
@@ -172,14 +316,16 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
     baseEnv: env,
   });
 
+  const { chromium } = await import('playwright');
   const context = await chromium.launchPersistentContext(config.profileDir, {
     headless: false,
+    chromiumSandbox: config.chromiumSandbox,
     viewport: { width: 1280, height: 900 },
   });
 
-  let stopping = false;
+  const stopController = new AbortController();
   const requestStop = () => {
-    stopping = true;
+    stopController.abort();
   };
   process.once('SIGINT', requestStop);
   process.once('SIGTERM', requestStop);
@@ -194,8 +340,20 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
         `[gemini-approver-daemon] Login mode active. Complete Google sign-in in the browser window, then close the window to save profile at ${config.profileDir}.`
       );
       await new Promise((resolveClose) => {
-        context.once('close', resolveClose);
+        const onAbort = () => {
+          context.close().catch(() => {}).finally(resolveClose);
+        };
+        if (stopController.signal.aborted) {
+          onAbort();
+          return;
+        }
+        stopController.signal.addEventListener('abort', onAbort, { once: true });
+        context.once('close', () => {
+          stopController.signal.removeEventListener('abort', onAbort);
+          resolveClose();
+        });
       });
+      await clearMarkerFile(config.authLostMarkerFile);
       return 0;
     }
 
@@ -209,8 +367,14 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
     const handledClicks = new Set();
     let sweepCursor = 0;
 
-    while (!stopping) {
-      const currentResult = await processCurrentPage(page, config, notifier, handledClicks);
+    while (!stopController.signal.aborted) {
+      if (page.isClosed()) {
+        break;
+      }
+
+      const currentResult = await processCurrentPage(page, config, notifier, handledClicks, {
+        signal: stopController.signal,
+      });
       if (currentResult.authLost) {
         return 2;
       }
@@ -225,13 +389,22 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
             : [];
 
       for (const target of targets) {
-        if (stopping) break;
+        if (stopController.signal.aborted || page.isClosed()) break;
         const targetUrl = new URL(target.href, config.baseUrl).toString();
         if (page.url() !== targetUrl) {
-          await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
-          await sleep(1000);
+          const navigated = await page
+            .goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 })
+            .then(() => true)
+            .catch(() => false);
+          if (!navigated) {
+            continue;
+          }
+          await abortableSleep(1000, stopController.signal);
+          if (stopController.signal.aborted) break;
         }
-        const res = await processCurrentPage(page, config, notifier, handledClicks);
+        const res = await processCurrentPage(page, config, notifier, handledClicks, {
+          signal: stopController.signal,
+        });
         if (res.authLost) {
           return 2;
         }
@@ -240,11 +413,13 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       if (config.once) {
         break;
       }
-      await sleep(config.pollIntervalMs);
+      await abortableSleep(config.pollIntervalMs, stopController.signal);
     }
 
     return 0;
   } finally {
+    process.off('SIGINT', requestStop);
+    process.off('SIGTERM', requestStop);
     await context.close().catch(() => {});
   }
 };
@@ -258,7 +433,10 @@ if (isDirectRun) {
       process.exitCode = code;
     })
     .catch((err) => {
-      console.error('[gemini-approver-daemon] Fatal error:', err?.message || err);
+      console.error(
+        '[gemini-approver-daemon] Fatal error:',
+        redactSecrets(err?.message || String(err), 200)
+      );
       process.exitCode = 1;
     });
 }

@@ -4,6 +4,12 @@
 
 ブラウザタブを閉じていても、専用 Chromium プロファイルで Gemini Task の進行中スレッドを巡回し、承認カードを検知して **Fail-Closed（デフォルトは Notify-Only / ドライラン）** で動作します。
 
+## 0. 前提環境
+
+- Node.js 22.x（`npm ci` で `playwright`・`esbuild` を含む依存をインストール済み）
+- Playwright 用 Chromium（`npx playwright install chromium`）
+- 仮想ディスプレイ実行用の `xvfb-run`（例：`sudo apt install xvfb`）
+
 ## 1. 初回ログイン（GUI 上で手動 1 回のみ）
 
 ```bash
@@ -14,24 +20,27 @@ DISPLAY=:0 node src/daemon/gemini-approver-daemon.mjs --login-only
 
 ## 2. ドライラン（Notify-Only）起動テスト
 
-デフォルトでは一切クリックせず、通知と JSONL 監査ログ（`~/.local/state/gemini-approver-daemon/audit.jsonl`）のみ出力します。
+デフォルトでは一切クリックせず、通知と JSONL 監査ログ（`~/.local/state/gemini-approver-daemon/audit.jsonl`、`0600`）のみ出力します。
 
 ```bash
 GEMINI_APPROVER_NOTIFY_CMD='notify-send "$GEMINI_NOTIFY_TITLE" "$GEMINI_NOTIFY_BODY"' \
   xvfb-run -a node src/daemon/gemini-approver-daemon.mjs --dry-run
 ```
 
-通知コマンドへは DOM テキストをシェル文字列補間せず、環境変数（`GEMINI_NOTIFY_EVENT`, `GEMINI_NOTIFY_TITLE`, `GEMINI_NOTIFY_BODY`, `GEMINI_NOTIFY_URL`, `GEMINI_NOTIFY_FINGERPRINT`）と標準入力 JSON で渡します。
+通知コマンドへは DOM テキストをシェル文字列補間せず、環境変数（`GEMINI_NOTIFY_EVENT`, `GEMINI_NOTIFY_TITLE`, `GEMINI_NOTIFY_BODY`, `GEMINI_NOTIFY_URL`, `GEMINI_NOTIFY_FINGERPRINT`）と標準入力 JSON で渡します（stdin を読まずに終了するコマンドでも EPIPE で落ちません）。URL はクエリ文字列を除去した `origin + pathname` に正規化されます。
 
 ## 3. キルスイッチと自動承認の解禁条件
 
-- **キルスイッチ**：`touch ~/.local/state/gemini-approver-daemon/PAUSE` を置くと、実行中でも即座に全カードが `notify-only` へ落ちます。
-- **自動承認の有効化（ドライラン確認後）**：以下の 2 つを**両方**明示指定した場合のみ `auto-allow` が動きます（空の許可リストは Fail-Closed で `notify-only` になります）。
+- **キルスイッチ**：`touch ~/.local/state/gemini-approver-daemon/PAUSE` を置くと、実行中でもカード単位およびクリック直前（`settleMs` 待機後）に再確認され、即座に `notify-only` へ落ちます。`PAUSE` の権限エラー等（`ENOENT` 以外）も Fail-Closed で停止側（paused）として扱います。
+- **自動承認の有効化（ドライラン確認後）**：以下の 2 つを**両方**明示指定した場合のみ `auto-allow` が動きます（空の許可リスト・不正な `GEMINI_APPROVER_ALLOW_KINDS` はいずれも Fail-Closed で `notify-only` になります）。
   - `GEMINI_APPROVER_MODE=auto-allow`
-  - `GEMINI_APPROVER_ALLOW_PATTERNS`（改行区切りまたは JSON 配列の正規表現）
-- 危険パターン（`rm -rf`, `sudo`, `送信`, `削除`, `公開`, `購入` 等）は許可リストより優先して `notify-only` に倒します。
+  - `GEMINI_APPROVER_ALLOW_PATTERNS`（改行区切りまたは JSON 配列の正規表現。意図しないコマンド連結を防ぐため `^...$` でアンカーすることを推奨します）
+- 危険コマンド（順序・長形式不問の `rm -rf` / `rm -fr` / `rm -r -f` / `rm --recursive -f`、`chmod -R 777`、`sudo`、`curl|sh`、`wget|sh`、送信・削除・公開・購入等）は許可リストより優先して `notify-only` に倒します。
+- **認証切れ時の動作**：Google ログイン画面へのリダイレクト等を検知すると、永続マーカー（`auth-lost.marker`）により再ログイン通知を 1 回だけ送り、終了コード `2` で停止します。
 
 ## 4. `systemd --user` ユニット雛形
+
+環境変数は `chmod 600` の `EnvironmentFile` に分離し、認証切れ終了コード `2` での再起動ループを防ぐため `RestartPreventExitStatus=2` を指定します。
 
 ```ini
 [Unit]
@@ -41,10 +50,10 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/path/to/userscript
-Environment=GEMINI_APPROVER_MODE=notify-only
-Environment=GEMINI_APPROVER_NOTIFY_CMD=/path/to/your-notify-wrapper.sh
+EnvironmentFile=%h/.config/gemini-approver-daemon/env
 ExecStart=/usr/bin/xvfb-run -a /usr/bin/node src/daemon/gemini-approver-daemon.mjs
 Restart=on-failure
+RestartPreventExitStatus=2
 RestartSec=30
 MemoryMax=1.5G
 
