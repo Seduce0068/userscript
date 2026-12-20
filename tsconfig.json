@@ -11,5 +11,9 @@
     "allowJs": false,
     "types": []
   },
-  "include": ["src/userscripts/**/*.ts", "src/userscripts/**/*.d.ts"]
+  "include": [
+    "src/userscripts/**/*.ts",
+    "src/userscripts/**/*.d.ts",
+    "src/shared/**/*.d.mts"
+  ]
 }

@@ -1,11 +1,12 @@
 // Build distributable userscripts from TypeScript sources.
-// Each source is transpiled (not bundled) so the original top-level structure,
+// Standalone scripts are transpiled (not bundled) so top-level structure,
 // 'use strict', and VERSION constants remain visible to static regression tests.
+// Scripts importing shared modules under src/shared/ are bundled as IIFEs.
 // Metadata blocks live in src/userscripts/*.meta.txt and are prepended verbatim.
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { transform } from 'esbuild';
+import { build, transform } from 'esbuild';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const sourceDir = join(root, 'src', 'userscripts');
@@ -26,17 +27,37 @@ const outputs = {
   'youtube-shorts-blocker': 'youtube-shorts-blocker.user.js',
 };
 
+const bundledStems = new Set(['gemini-safe-auto-approve']);
+
 let stale = 0;
 for (const [stem, outputName] of Object.entries(outputs)) {
   const header = await readFile(join(sourceDir, `${stem}.meta.txt`), 'utf8');
-  const source = await readFile(join(sourceDir, `${stem}.ts`), 'utf8');
-  const result = await transform(source, {
-    loader: 'ts',
-    target: 'es2020',
-    minify: false,
-    legalComments: 'none',
-  });
-  const text = `${header.replace(/\s+$/, '')}\n\n${result.code.replace(/\s+$/, '')}\n`;
+  const sourcePath = join(sourceDir, `${stem}.ts`);
+  let compiledCode = '';
+
+  if (bundledStems.has(stem)) {
+    const result = await build({
+      entryPoints: [sourcePath],
+      bundle: true,
+      format: 'iife',
+      target: 'es2020',
+      write: false,
+      minify: false,
+      legalComments: 'none',
+    });
+    compiledCode = result.outputFiles[0].text;
+  } else {
+    const source = await readFile(sourcePath, 'utf8');
+    const result = await transform(source, {
+      loader: 'ts',
+      target: 'es2020',
+      minify: false,
+      legalComments: 'none',
+    });
+    compiledCode = result.code;
+  }
+
+  const text = `${header.replace(/\s+$/, '')}\n\n${compiledCode.replace(/\s+$/, '')}\n`;
   const outputPath = join(root, outputName);
   if (checkOnly) {
     let current = '';
