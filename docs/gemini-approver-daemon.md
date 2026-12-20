@@ -4,19 +4,47 @@
 
 ブラウザタブを閉じていても、専用 Chromium プロファイルで Gemini Task の進行中スレッドを巡回し、承認カードを検知して **Fail-Closed（デフォルトは Notify-Only / ドライラン）** で動作します。
 
-## 0. 前提環境
+## 0. 前提環境と AppArmor（Ubuntu 24.04 / 26.04）
 
-- Node.js 22.x（`npm ci` で `playwright`・`esbuild` を含む依存をインストール済み）
+- Node.js 22 以上（CI は 22.x、Kubuntu 実機では 26.x でも動作確認済み）
 - Playwright 用 Chromium（`npx playwright install chromium`）
 - 仮想ディスプレイ実行用の `xvfb-run`（例：`sudo apt install xvfb`）
+- **Ubuntu 24.04 / 26.04 の AppArmor 制限**: Playwright 同梱 Chromium のユーザー名前空間サンドボックス起動が AppArmor で拒否される場合は、`GEMINI_APPROVER_CHROMIUM_SANDBOX=false` へ落とさず `/etc/apparmor.d/playwright-chromium` を配置して `sandbox=true` を維持します（Playwright 更新で Chromium パスが変わった際はパスも更新します）。
 
-## 1. 初回ログイン（GUI 上で手動 1 回のみ）
+```apparmor
+abi <abi/4.0>,
+include <tunables/global>
+
+profile playwright-chromium /home/*/.cache/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
+  userns,
+  include if exists <local/playwright-chromium>
+}
+```
+
+```bash
+sudo apparmor_parser -r /etc/apparmor.d/playwright-chromium
+sudo aa-status | grep playwright-chromium
+```
+
+## 1. 初回ログイン・再ログイン（GUI 上で手動 1 回のみ）
 
 ```bash
 DISPLAY=:0 node src/daemon/gemini-approver-daemon.mjs --login-only
 ```
 
-ブラウザが開くので Google アカウントでログインし、ログイン完了後にウィンドウを閉じます。プロファイルは `~/.local/state/gemini-approver-daemon/chromium-profile`（`0700`）に保存されます。ログイン済み画面を確認できた場合のみ認証切れマーカーを解除します。
+- デスクトップ環境によっては `DISPLAY=:1` を指定してください。
+- **Google が Playwright 同梱の Chrome for Testing からのログインを拒否する場合（実機確認済み）**：サービス停止状態でシステムの実 Chrome を使い、同じプロファイルディレクトリ（`GEMINI_APPROVER_PROFILE_DIR` で上書きしている場合はそのパス）へログインしてからデーモンを起動します。
+- 既定では OS keyring を使う起動（`--password-store=basic --use-mock-keychain` なし）を推奨します。headless の `xvfb-run` 環境で OS keyring を参照できず引き継ぎに失敗する場合のみ `--password-store=basic --use-mock-keychain` を併用し、プロファイルディレクトリの `0700` 維持・バックアップ除外・必要に応じた専用アカウント利用を徹底してください。
+
+```bash
+PROFILE_DIR="${GEMINI_APPROVER_PROFILE_DIR:-$HOME/.local/state/gemini-approver-daemon/chromium-profile}"
+/usr/bin/google-chrome \
+  --user-data-dir="$PROFILE_DIR" \
+  --no-first-run --disable-sync \
+  https://gemini.google.com/app
+```
+
+ログイン完了（「新しいチャット」画面の表示）を確認後にウィンドウを閉じます。プロファイルは `$PROFILE_DIR`（`0700`）に保存されます。
 
 ## 2. ドライラン（Notify-Only）起動テスト
 
@@ -24,7 +52,7 @@ DISPLAY=:0 node src/daemon/gemini-approver-daemon.mjs --login-only
 
 ```bash
 GEMINI_APPROVER_NOTIFY_CMD='notify-send "$GEMINI_NOTIFY_TITLE" "$GEMINI_NOTIFY_BODY"' \
-  xvfb-run -a node src/daemon/gemini-approver-daemon.mjs --dry-run
+  xvfb-run -a node src/daemon/gemini-approver-daemon.mjs --dry-run --once
 ```
 
 通知コマンドへは DOM テキストをシェル文字列補間せず、環境変数（`GEMINI_NOTIFY_EVENT`, `GEMINI_NOTIFY_TITLE`, `GEMINI_NOTIFY_BODY`, `GEMINI_NOTIFY_URL`, `GEMINI_NOTIFY_FINGERPRINT`）と標準入力 JSON で渡します（stdin を読まずに終了するコマンドでも EPIPE で落ちません）。URL は userinfo・クエリ・フラグメントを除去した `protocol://host/pathname` に正規化されます。
@@ -34,13 +62,25 @@ GEMINI_APPROVER_NOTIFY_CMD='notify-send "$GEMINI_NOTIFY_TITLE" "$GEMINI_NOTIFY_B
 - **キルスイッチ**：`touch ~/.local/state/gemini-approver-daemon/PAUSE` を置くと、実行中でもカード単位およびクリック直前（`settleMs` 待機後）に再確認され、即座に `notify-only` へ落ちます。`PAUSE` の権限エラー等（`ENOENT` 以外）も Fail-Closed で停止側（paused）として扱います。
 - **自動承認の有効化（ドライラン確認後）**：以下の 2 つを**両方**明示指定した場合のみ `auto-allow` が動きます（空の許可リスト・不正な `GEMINI_APPROVER_ALLOW_KINDS` はいずれも Fail-Closed で `notify-only` になります）。
   - `GEMINI_APPROVER_MODE=auto-allow`
-  - `GEMINI_APPROVER_ALLOW_PATTERNS`（改行区切りまたは JSON 配列の正規表現。`codeText` があるカードは `codeText` 単体、ない場合は `bodyText` に対して評価されるため、`^pc-cli status$` や `^(?:pc-cli status|git status)$` のように `^...$` でアンカーすることが**必須**です。未アンカーやトップレベル `|` を含むパターンは起動時に拒否されます）
-- 危険コマンド（複数行コマンド・シェルメタ文字・ラッパー・引用符・順序不問の `rm -rf` / `env -u HOME rm -rf` / `rm "-rf"`、`chmod 666/777`、`sh -c`、`$(...)`、バッククォート、`sudo`、`curl|sh`、`wget|sh`、送信・削除・公開・購入等）は許可リストより優先して `notify-only` に倒します。
+  - `GEMINI_APPROVER_ALLOW_PATTERNS`（改行区切りまたは JSON 配列の正規表現。`systemd` の `EnvironmentFile` では 1 行 JSON 配列をシングルクォートで囲んで指定します。`^pc-cli status$` や `^(?:pc-cli status|git status)$` のように `^...$` でアンカーすることが**必須**で、未アンカー・トップレベル `|`・および `^.*$` / `^(.*)$` / `^(?:$|.*)$` 等のカナリア検査に一致する catch-all パターンは起動時・分類時に拒否されます）
+- 危険コマンド（複数行コマンド・シェルメタ文字・ラッパー・引用符・順序不問の `rm -rf` / `env -u HOME rm -rf` / `rm "-rf"`、`chmod 666/777`、`sh -c`、`$(...)`、バッククォート、`sudo`、`curl|sh`、`wget|sh`、git グローバルオプション（`-C` / `-c` / `--git-dir` / `--no-pager` 等）経由を含む `git push --force`・`git reset --hard`・`git clean -f`・`git branch` の作成/削除/改名/コピー/upstream 変更・`git diff`/`log`/`show` の `--output`/`--ext-diff`/`--textconv`、送信・削除・公開・購入等）は許可リストより優先して `notify-only` に倒します。
 - **認証切れ時の動作**：Google ログイン画面へのリダイレクト等を検知すると、通知成功時のみ永続マーカー（`auth-lost.marker`）を記録して終了コード `2` で停止します。通知コマンドが失敗した場合は終了コード `1` を返し、`systemd` の再起動で再試行します。
 
-## 4. `systemd --user` ユニット雛形
+## 4. `systemd --user` ユニットと環境ファイル雛形
 
-環境変数は `chmod 600` の `EnvironmentFile` に分離し、認証切れ終了コード `2` での再起動ループを防ぐため `RestartPreventExitStatus=2` を指定します。
+環境ファイルは `chmod 600` で分離します。
+
+```bash
+mkdir -p "$HOME/.config/gemini-approver-daemon"
+chmod 700 "$HOME/.config/gemini-approver-daemon"
+cat <<'EOF' > "$HOME/.config/gemini-approver-daemon/env"
+GEMINI_APPROVER_MODE=notify-only
+GEMINI_APPROVER_NOTIFY_CMD='notify-send "$GEMINI_NOTIFY_TITLE" "$GEMINI_NOTIFY_BODY"'
+EOF
+chmod 600 "$HOME/.config/gemini-approver-daemon/env"
+```
+
+ユニットファイル（`~/.config/systemd/user/gemini-approver-daemon.service`）では、認証切れ終了コード `2` での再起動ループを防ぐため `RestartPreventExitStatus=2` を指定します。
 
 ```ini
 [Unit]
@@ -60,4 +100,29 @@ MemoryMax=1.5G
 
 [Install]
 WantedBy=default.target
+```
+
+起動・稼働確認:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now gemini-approver-daemon.service
+systemctl --user status gemini-approver-daemon.service --no-pager
+journalctl --user -u gemini-approver-daemon.service -n 30 --no-pager
+```
+
+## 5. 停止・ロールバック・アンインストール
+
+- **即時一時停止（再起動不要）**: `touch "$HOME/.local/state/gemini-approver-daemon/PAUSE"`（再開は `rm -f`）
+- **`notify-only` へ戻す**: `~/.config/gemini-approver-daemon/env` の `GEMINI_APPROVER_MODE=notify-only` へ変更し `systemctl --user restart gemini-approver-daemon.service`
+- **完全停止・撤去**:
+
+```bash
+systemctl --user disable --now gemini-approver-daemon.service
+rm -f "$HOME/.config/systemd/user/gemini-approver-daemon.service"
+systemctl --user daemon-reload
+# 必要に応じて状態ファイル（認証プロファイル・監査ログ）と AppArmor プロファイルも撤去
+rm -rf "$HOME/.local/state/gemini-approver-daemon" "$HOME/.config/gemini-approver-daemon"
+sudo apparmor_parser -R /etc/apparmor.d/playwright-chromium 2>/dev/null || true
+sudo rm -f /etc/apparmor.d/playwright-chromium
 ```

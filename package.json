@@ -28,6 +28,6 @@
     "typescript": "^7.1.2"
   },
   "engines": {
-    "node": "22.x"
+    "node": ">=22"
   }
 }
