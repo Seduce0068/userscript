@@ -13,6 +13,7 @@ export const DEFAULT_DENY_PATTERNS = [
   /--force(?:-with-lease)?\b/i,
   /\bgit\s+reset\s+--hard\b/i,
   /\bgit\s+clean\s+-[a-z]*f/i,
+  /\bgit\s+(?:diff|log|show)\b.*(?:--output(?:=|\s|$)|--ext-diff\b|--textconv\b)/i,
   /\bdrop\s+table\b/i,
   /\b(delete|remove|trash|purge|destroy)\b/i,
   /\b(send\s+(?:an?\s+)?email|publish|purchase|checkout|payment|transfer)\b/i,
@@ -26,6 +27,11 @@ export const DEFAULT_DENY_PATTERNS = [
  */
 const SHELL_METACHAR_REGEX = /[;&|`$(){}<>\\!'"\r\n\t\v\f]/;
 
+/**
+ * 許可リストを事実上無効化する catch-all パターン（^.*$, ^.+$, ^(?:.*)$, ^[\s\S]*$ 等）を拒否する。
+ */
+const CATCH_ALL_INNER_REGEX = /^(?:\(\?:)?(?:\.|\[\\s\\S\]|\[\\S\\s\])[*+](?:\))?$/;
+
 const DEFAULT_MAX_CODE_LENGTH = 4000;
 const MIN_POLL_INTERVAL_MS = 3000;
 const MAX_POLL_INTERVAL_MS = 300000;
@@ -37,12 +43,49 @@ const DEFAULT_NOTIFY_TTL_MS = 30 * 60 * 1000;
 
 const stripQuotes = (token) => String(token || '').replace(/["'\\]/g, '').trim();
 
+const isGitBranchMutation = (branchArgs) => {
+  let hasListMode = false;
+  let hasPositionalArg = false;
+
+  for (let i = 0; i < branchArgs.length; i += 1) {
+    const arg = branchArgs[i];
+    if (arg === '--') {
+      if (i + 1 < branchArgs.length) hasPositionalArg = true;
+      break;
+    }
+    if (arg === '-l' || arg === '--list') {
+      hasListMode = true;
+      continue;
+    }
+    if (
+      /^--(?:delete|move|copy|force|set-upstream(?:-to)?|unset-upstream|edit-description)(?:=|$)/i.test(
+        arg
+      ) ||
+      /^-[A-Za-z]*[dDmMcCf]/.test(arg)
+    ) {
+      return true;
+    }
+    if (
+      /^--(?:contains|no-contains|merged|no-merged|points-at|sort|format|column|color)$/.test(arg)
+    ) {
+      // Skip value belonging to a read-only filter/format option
+      i += 1;
+      continue;
+    }
+    if (!arg.startsWith('-')) {
+      hasPositionalArg = true;
+    }
+  }
+
+  return hasPositionalArg && !hasListMode;
+};
+
 const checkTokenSliceForDestructive = (rawTokens) => {
   const tokens = rawTokens.map(stripQuotes).filter(Boolean);
   if (tokens.length === 0) return { matched: false, pattern: null };
 
   // Scan every token position so wrapper arguments (env -u HOME, timeout -s KILL 1, exec -a foo, ssh host)
-  // or multi-command lines never hide a destructive rm/chmod invocation.
+  // or multi-command lines never hide a destructive rm/chmod/git-branch invocation.
   for (let start = 0; start < tokens.length; start += 1) {
     let idx = start;
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
@@ -83,6 +126,12 @@ const checkTokenSliceForDestructive = (rawTokens) => {
       });
       if (hasDangerousChmod) {
         return { matched: true, pattern: 'chmod-world-writable' };
+      }
+    }
+
+    if (cmd === 'git' && args[0]?.toLowerCase() === 'branch') {
+      if (isGitBranchMutation(args.slice(1))) {
+        return { matched: true, pattern: 'git-branch-mutation' };
       }
     }
   }
@@ -149,6 +198,8 @@ export const isAnchoredSource = (src) => {
   if (!src.startsWith('^')) return false;
   if (!hasUnescapedTrailingDollar(src)) return false;
   if (hasTopLevelAlternation(src)) return false;
+  const inner = src.slice(1, -1);
+  if (!inner || CATCH_ALL_INNER_REGEX.test(inner)) return false;
   return true;
 };
 
@@ -185,7 +236,7 @@ export const parsePatternList = (raw, { requireAnchored = false } = {}) => {
   return items.map((pattern) => {
     if (requireAnchored && !isAnchoredSource(pattern)) {
       throw new Error(
-        `Allow pattern must be anchored with ^...$ without top-level alternation: ${pattern}`
+        `Allow pattern must be anchored with ^...$, non-catch-all, and without top-level alternation: ${pattern}`
       );
     }
     return new RegExp(pattern, 'i');

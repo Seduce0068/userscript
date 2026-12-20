@@ -154,7 +154,7 @@ const check = (cond, msg) => {
   }
 }
 
-// 2. Policy classifier is strictly Fail-Closed & enforces strong ^...$ anchor validation
+// 2. Policy classifier is strictly Fail-Closed & enforces strong ^...$ anchor + non-catch-all validation
 {
   const defaultCfg = parseDaemonConfig({}, []);
   check(defaultCfg.mode === 'notify-only', 'Default mode is notify-only');
@@ -182,7 +182,9 @@ const check = (cond, msg) => {
   const autoCfgValid = parseDaemonConfig(
     {
       GEMINI_APPROVER_MODE: 'auto-allow',
+      GEMINI_APPROVER_ALLOW_KINDS: 'task',
       GEMINI_APPROVER_ALLOW_PATTERNS: '^(?:pc-cli status|git status)$',
+      GEMINI_APPROVER_MAX_CODE_LENGTH: '120',
     },
     []
   );
@@ -194,9 +196,31 @@ const check = (cond, msg) => {
     classifyApprovalCard(card, autoCfgValid, { paused: false }).action === 'auto-allow',
     'Grouped alternation inside ^(...)$ is accepted and auto-allowed'
   );
+  check(
+    classifyApprovalCard({ ...card, kind: 'mcp' }, autoCfgValid).reason === 'kind-not-allowed',
+    'Disallowed card kind fails closed with kind-not-allowed'
+  );
+  check(
+    classifyApprovalCard({ ...card, codeText: 'a'.repeat(150) }, autoCfgValid).reason === 'code-too-large',
+    'Oversized codeText fails closed with code-too-large'
+  );
+  check(
+    classifyApprovalCard({ ...card, bodyText: '外部へ送信してもよろしいですか？' }, autoCfgValid).reason ===
+      'matched-deny-pattern',
+    'Japanese deny keyword (送信) blocks auto-allow'
+  );
 
-  // Weak/unanchored allow patterns are rejected at config parse AND skipped in classifier
-  for (const badPattern of ['pc-cli status', '^pc-cli status|whatever$', '^a|.*$', '^foo\\$']) {
+  // Weak/unanchored/catch-all allow patterns are rejected at config parse AND skipped in classifier
+  for (const badPattern of [
+    'pc-cli status',
+    '^pc-cli status|whatever$',
+    '^a|.*$',
+    '^foo\\$',
+    '^.*$',
+    '^.+$',
+    '^(?:.*)$',
+    '^[\\s\\S]*$',
+  ]) {
     assert.throws(
       () => parseDaemonConfig({ GEMINI_APPROVER_ALLOW_PATTERNS: badPattern }, []),
       /must be anchored/
@@ -204,12 +228,19 @@ const check = (cond, msg) => {
     assertions += 1;
   }
 
-  for (const badRegex of [/pc-cli status/i, /^pc-cli status|whatever$/i, /^pc-cli status\$/i, /^pc-cli status$/m]) {
+  for (const badRegex of [
+    /pc-cli status/i,
+    /^pc-cli status|whatever$/i,
+    /^pc-cli status\$/i,
+    /^pc-cli status$/m,
+    /^.*$/i,
+    /^.+$/i,
+  ]) {
     const manualBadCfg = { ...autoCfgEmpty, allowPatterns: [badRegex] };
     check(
       classifyApprovalCard({ ...card, codeText: 'pc-cli status --danger' }, manualBadCfg).action === 'notify-only' &&
         classifyApprovalCard(card, manualBadCfg).action === 'notify-only',
-      `Weak/unanchored/multiline RegExp ${badRegex} is ignored (fail-closed)`
+      `Weak/unanchored/multiline/catch-all RegExp ${badRegex} is ignored (fail-closed)`
     );
   }
 
@@ -223,13 +254,31 @@ const check = (cond, msg) => {
   check(invalidKindsCfg.allowKinds.length === 0, 'Invalid ALLOW_KINDS fails closed to empty array');
 }
 
-// 3. H1: Shell metacharacters, multiline/tab commands & all obfuscated destructive variants are blocked
+// 3. H1: Shell metacharacters, multiline/tab commands, git mutations & all obfuscated destructive variants are blocked
 {
   const anchoredCfg = parseDaemonConfig(
     {
       GEMINI_APPROVER_MODE: 'auto-allow',
       GEMINI_APPROVER_ALLOW_KINDS: 'task',
-      GEMINI_APPROVER_ALLOW_PATTERNS: JSON.stringify(['^pc-cli status$', '^.*$']),
+      GEMINI_APPROVER_ALLOW_PATTERNS: JSON.stringify([
+        '^pc-cli .*$',
+        '^echo .*$',
+        '^rm .*$',
+        '^r.*$',
+        '^chmod .*$',
+        '^git .*$',
+        '^env .*$',
+        '^timeout .*$',
+        '^exec .*$',
+        '^ssh .*$',
+        '^curl .*$',
+        '^cat .*$',
+        '^sh .*$',
+        '^bash .*$',
+        '^\\(.*$',
+        '^\\{.*$',
+        '^\\$.*$',
+      ]),
       GEMINI_APPROVER_MAX_CODE_LENGTH: '200',
     },
     []
@@ -243,6 +292,18 @@ const check = (cond, msg) => {
   check(
     classifyApprovalCard(safeCard, anchoredCfg, { paused: false }).action === 'auto-allow',
     'Safe anchored command with no metacharacters is auto-allowed'
+  );
+  check(
+    classifyApprovalCard({ ...safeCard, codeText: 'git branch -a' }, anchoredCfg).action === 'auto-allow',
+    'Read-only git branch -a is auto-allowed'
+  );
+  check(
+    classifyApprovalCard({ ...safeCard, codeText: 'git branch --show-current' }, anchoredCfg).action === 'auto-allow',
+    'Read-only git branch --show-current is auto-allowed'
+  );
+  check(
+    classifyApprovalCard({ ...safeCard, codeText: 'git diff --stat' }, anchoredCfg).action === 'auto-allow',
+    'Read-only git diff --stat is auto-allowed'
   );
 
   const bypassCommands = [
@@ -279,6 +340,12 @@ const check = (cond, msg) => {
     'chmod -R 777 /tmp/x',
     'git push --force origin main',
     'git reset --hard HEAD~1',
+    'git branch -D feat-old',
+    'git branch -m old new',
+    'git branch new-feature',
+    'git diff --output=/tmp/leaked.patch',
+    'git diff --ext-diff',
+    'git log --textconv -n 1',
   ];
   for (const cmd of bypassCommands) {
     const res = classifyApprovalCard({ ...safeCard, codeText: cmd }, anchoredCfg);
@@ -343,9 +410,12 @@ const check = (cond, msg) => {
   );
 }
 
-// 6. H3: Audit logger redacts ALL secret formats (including bare code, single-quoted dicts, Authorization=, multi-@ URLs)
+// 6. H3: Audit logger redacts ALL secret formats (Basic, ghp_, AIza, Digest/AWS4/ApiKey, JSON Cookie, bare code, single-quoted dicts, multi-@ URLs)
 {
   const samples = [
+    ['Authorization: Basic dXNlcjpzZWNyZXQ=', 'dXNlcjpzZWNyZXQ='],
+    ['ghp_1234567890abcdef1234567890abcdef1234', 'ghp_1234567890abcdef'],
+    ['AIzaSyDummyGoogleApiKey1234567890abcd', 'AIzaSyDummyGoogleApiKey'],
     ['Authorization: ApiKey "secret_api_val"', 'secret_api_val'],
     ['Authorization: Digest username="Mufasa", response="6629fae49393a05397450978507c4ef1"', '6629fae49393a05397450978507c4ef1'],
     ['Authorization: AWS4-HMAC-SHA256 Credential=AKIA/2026, Signature=deadbeef1234567890', 'deadbeef1234567890'],
@@ -402,8 +472,13 @@ const check = (cond, msg) => {
   }
 }
 
-// 7. Notifier handles real-shell EPIPE ('true'), SIGTERM-trapping timeout, failure dedup rollback, and no-notify-cmd non-dedup
+// 7. Notifier handles TTL dedup, real-shell EPIPE ('true'), SIGTERM-trapping timeout, failure dedup rollback, and no-notify-cmd non-dedup
 {
+  const dedup = new NotificationDeduplicator(5000);
+  check(dedup.shouldNotify('k1', 1000) === true, 'NotificationDeduplicator allows first send');
+  check(dedup.shouldNotify('k1', 3000) === false, 'NotificationDeduplicator suppresses within TTL');
+  check(dedup.shouldNotify('k1', 7000) === true, 'NotificationDeduplicator allows again after TTL expires');
+
   for (let i = 0; i < 3; i += 1) {
     const res = await defaultExecShellCommand('true', {
       env: process.env,
@@ -531,7 +606,7 @@ const check = (cond, msg) => {
       'H2: auth-lost notify failure returns exitCode 1 so systemd retries'
     );
 
-    // Marker write failure returns exitCode 1
+    // Marker write failure does not throw and still exits cleanly with exitCode 2
     const badMarkerCfg = {
       ...cfg,
       authLostMarkerFile: join(auditLogPath, 'cannot-be-dir', 'auth-lost.marker'),
