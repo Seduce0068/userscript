@@ -2,7 +2,24 @@ import { constants as fsConstants } from 'node:fs';
 import { chmod, mkdir, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
+const INLINE_URL_REGEX = /\bhttps?:\/\/[^\s"'<>)\]]+/gi;
+
 const SECRET_PATTERNS = [
+  {
+    // PEM private key blocks
+    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    replacement: '[REDACTED_PRIVATE_KEY]',
+  },
+  {
+    // Authorization header regardless of scheme (Bearer, Basic, token, ApiKey, etc.)
+    regex: /\bAuthorization\s*:\s*[^\r\n,;"'}]+/gi,
+    replacement: 'Authorization: [REDACTED]',
+  },
+  {
+    // Cookie / Set-Cookie headers
+    regex: /\b(?:Set-)?Cookie\s*:\s*[^\r\n]+/gi,
+    replacement: (match) => `${match.split(':')[0]}: [REDACTED]`,
+  },
   { regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, replacement: 'Bearer [REDACTED]' },
   { regex: /\bBasic\s+[A-Za-z0-9+/=]{8,}/gi, replacement: 'Basic [REDACTED]' },
   { regex: /\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g, replacement: '[REDACTED_GH_TOKEN]' },
@@ -10,15 +27,33 @@ const SECRET_PATTERNS = [
   { regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g, replacement: '[REDACTED_GOOGLE_KEY]' },
   { regex: /\bsk-[A-Za-z0-9_-]{16,}\b/g, replacement: '[REDACTED_API_KEY]' },
   {
-    // JSON / quoted key-value pairs (e.g. "token": "abc", "access_token": "xyz")
+    // JSON / quoted / env key-value pairs with arbitrary prefixes & suffixes
+    // (e.g. AWS_SECRET_ACCESS_KEY=..., SECRET_KEY=..., "access_token": "...", sessionid=..., code=...)
     regex:
-      /("?)((?:[a-z0-9_-]*_)?(?:token|password|passwd|secret|api[_-]?key|authorization))("?\s*[:=]\s*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',;}\]]+))/gi,
+      /("?)([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|authorization)[A-Za-z0-9_-]*)("?\s*[:=]\s*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',;}\]]+))/gi,
     replacement: '$1$2$3[REDACTED]',
   },
 ];
 
+/**
+ * URL から userinfo（user:pass@）・クエリ文字列・フラグメントを除去して正規化する。
+ */
+export const sanitizeUrl = (rawUrl) => {
+  if (!rawUrl) return '';
+  try {
+    const u = new URL(String(rawUrl));
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return String(rawUrl).replace(/\?[^\s"'<>)\]]*/g, '').replace(/#[^\s"'<>)\]]*/g, '');
+  }
+};
+
 export const redactSecrets = (text, maxLength = 400) => {
   let out = String(text || '');
+
+  // First sanitize inline URLs (strips user:pass@, ?code=..., #frag)
+  out = out.replace(INLINE_URL_REGEX, (match) => sanitizeUrl(match));
+
   for (const { regex, replacement } of SECRET_PATTERNS) {
     out = out.replace(regex, replacement);
   }
@@ -29,23 +64,10 @@ export const redactSecrets = (text, maxLength = 400) => {
   return out;
 };
 
-/**
- * URL からクエリ文字列・フラグメント（認証トークン等が含まれ得る部分）を除去して正規化する。
- */
-export const sanitizeUrl = (rawUrl) => {
-  if (!rawUrl) return '';
-  try {
-    const u = new URL(String(rawUrl));
-    return redactSecrets(`${u.origin}${u.pathname}`, 300);
-  } catch {
-    return redactSecrets(String(rawUrl), 300);
-  }
-};
-
 const redactValue = (key, value) => {
   if (value === undefined || value === null) return value;
   if (typeof value === 'string') {
-    if (key === 'url') return sanitizeUrl(value);
+    if (key === 'url') return redactSecrets(sanitizeUrl(value), 300);
     const limit = key === 'excerpt' ? 300 : 400;
     return redactSecrets(value, limit);
   }

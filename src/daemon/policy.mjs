@@ -6,6 +6,11 @@ export const DEFAULT_DENY_PATTERNS = [
   /\bmkfs(?:\.[a-z0-9]+)?\b/i,
   /\bdd\s+(?:if|of)=/i,
   /\b(?:curl|wget)\b[^|\n]*\|\s*(?:\/[a-z0-9/_-]*\/)?(?:ba|da|z)?sh\b/i,
+  /\b(?:curl|wget)\b[\s\S]*?(?:&&|;|\n)\s*(?:\/[a-z0-9/_-]*\/)?(?:ba|da|z)?sh\b/i,
+  /\b(?:ba|da|z)?sh\s+-c\b/i,
+  /\beval\b/i,
+  /\$\([^)]*\)/,
+  /`[^`]+`/,
   /--force(?:-with-lease)?\b/i,
   /\bgit\s+reset\s+--hard\b/i,
   /\bgit\s+clean\s+-[a-z]*f/i,
@@ -24,28 +29,41 @@ const MAX_SWEEP_LIMIT = 10;
 const DEFAULT_SETTLE_MS = 500;
 const DEFAULT_NOTIFY_TTL_MS = 30 * 60 * 1000;
 
-/**
- * 順序・結合・長形式に依存しない破壊的シェルコマンド検出（rm -rf/-fr/-r -f/--recursive -f、chmod -R 777 等）。
- */
-export const detectDestructiveShellCommand = (text) => {
-  const segments = String(text || '')
-    .split(/[;\n|&]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+const WRAPPER_COMMANDS = new Set([
+  'command',
+  'env',
+  'exec',
+  'nice',
+  'nohup',
+  'stdbuf',
+  'time',
+  'timeout',
+  'xargs',
+  'busybox',
+]);
 
-  for (const segment of segments) {
-    const tokens = segment.split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) continue;
+const stripQuotes = (token) => {
+  let t = String(token || '').trim();
+  while (
+    (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
+    (t.startsWith("'") && t.endsWith("'") && t.length >= 2)
+  ) {
+    t = t.slice(1, -1);
+  }
+  return t;
+};
 
-    // Leading env assignments (e.g., FOO=bar rm -fr ...) or command prefix
-    let idx = 0;
+const checkTokenSliceForDestructive = (rawTokens) => {
+  const tokens = rawTokens.map(stripQuotes).filter(Boolean);
+  if (tokens.length === 0) return { matched: false, pattern: null };
+
+  // Scan from every plausible command position (handles env -i, timeout 10, xargs, etc.)
+  for (let start = 0; start < tokens.length; start += 1) {
+    let idx = start;
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
       idx += 1;
     }
-    if (tokens[idx] === 'command' || tokens[idx] === 'env') {
-      idx += 1;
-    }
-    if (idx >= tokens.length) continue;
+    if (idx >= tokens.length) break;
 
     const cmd = tokens[idx].replace(/^.*\//, '').toLowerCase();
     const args = tokens.slice(idx + 1);
@@ -71,11 +89,46 @@ export const detectDestructiveShellCommand = (text) => {
     }
 
     if (cmd === 'chmod') {
-      const hasWorldWritable = args.some((arg) => /^0?777$/.test(arg) || /^[augo]*\+[rwx]*w/.test(arg));
+      const hasWorldWritable = args.some(
+        (arg) =>
+          // Octal modes where "other" has write bit (2, 3, 6, 7), e.g., 666, 777, 0666, 2777
+          /^[0-7]{3,4}$/.test(arg) && /[2367]$/.test(arg)
+            ? true
+            : /^[augo]*\+[rwx]*w/.test(arg) || /(?:^|,)o=[rwx]*w/.test(arg)
+      );
       if (hasWorldWritable) {
         return { matched: true, pattern: 'chmod-world-writable' };
       }
     }
+
+    // Only continue scanning deeper tokens if the current token is a known wrapper/flag/assignment
+    if (
+      !WRAPPER_COMMANDS.has(cmd) &&
+      !tokens[idx].startsWith('-') &&
+      !/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]) &&
+      !/^\d+$/.test(tokens[idx])
+    ) {
+      break;
+    }
+  }
+
+  return { matched: false, pattern: null };
+};
+
+/**
+ * 順序・結合・引用符・ラッパー（env -i / xargs / timeout / busybox 等）に依存しない破壊的コマンド検出。
+ */
+export const detectDestructiveShellCommand = (text) => {
+  const normalized = String(text || '').replace(/\\\r?\n/g, ' ');
+  const segments = normalized
+    .split(/[;\n|&]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const segment of segments) {
+    const rawTokens = segment.match(/"[^"]*"|'[^']*'|[^\s]+/g) || [];
+    const hit = checkTokenSliceForDestructive(rawTokens);
+    if (hit.matched) return hit;
   }
 
   return { matched: false, pattern: null };
@@ -92,7 +145,12 @@ export const parsePatternList = (raw) => {
     if (!Array.isArray(parsed)) {
       throw new Error('Pattern list JSON must be an array of strings');
     }
-    items = parsed.map((entry) => String(entry).trim()).filter(Boolean);
+    for (const entry of parsed) {
+      if (typeof entry !== 'string' || !entry.trim()) {
+        throw new Error('Pattern list JSON entries must be non-empty strings');
+      }
+      items.push(entry.trim());
+    }
   } else {
     items = trimmed
       .split(/\r?\n/)
@@ -183,11 +241,13 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
 /**
  * 承認カードを Fail-Closed で分類する。
  * デフォルト（notify-only / PAUSE / 空の allowlist）では一切自動承認しない。
+ * allowPatterns は codeText が存在する場合は codeText 単体（なければ bodyText）に対して評価するため、
+ * ^...$ アンカー指定が意図通りに機能する。
  */
 export const classifyApprovalCard = (card, config, options = {}) => {
   const paused = Boolean(options.paused);
-  const bodyText = String(card?.bodyText || '');
-  const codeText = String(card?.codeText || '');
+  const bodyText = String(card?.bodyText || '').trim();
+  const codeText = String(card?.codeText || '').trim();
   const combined = codeText ? `${bodyText}\n${codeText}` : bodyText;
 
   if (config.mode !== 'auto-allow') {
@@ -231,8 +291,9 @@ export const classifyApprovalCard = (card, config, options = {}) => {
     return { action: 'notify-only', reason: 'empty-allowlist-fail-closed' };
   }
 
+  const allowTarget = codeText || bodyText;
   for (const pattern of allowPatterns) {
-    if (pattern.test(combined)) {
+    if (pattern.test(allowTarget)) {
       return {
         action: 'auto-allow',
         reason: 'matched-allow-pattern',

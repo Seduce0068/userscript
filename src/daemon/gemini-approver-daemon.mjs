@@ -51,13 +51,22 @@ const hasMarkerFile = async (markerFile) => {
   }
 };
 
-const writeMarkerFile = async (markerFile, content) => {
-  await mkdir(dirname(markerFile), { recursive: true, mode: 0o700 });
-  await writeFile(markerFile, content, { encoding: 'utf8', mode: 0o600 });
+const safeWriteMarkerFile = async (markerFile, content, auditLogPath) => {
   try {
-    await chmod(markerFile, 0o600);
-  } catch {
-    // Ignore on filesystems without POSIX chmod.
+    await mkdir(dirname(markerFile), { recursive: true, mode: 0o700 });
+    await writeFile(markerFile, content, { encoding: 'utf8', mode: 0o600 });
+    try {
+      await chmod(markerFile, 0o600);
+    } catch {
+      // Ignore on filesystems without POSIX chmod.
+    }
+    return true;
+  } catch (err) {
+    await appendAuditEntry(auditLogPath, {
+      event: 'marker-write-failed',
+      error: redactSecrets(err?.message || String(err), 200),
+    }).catch(() => {});
+    return false;
   }
 };
 
@@ -80,17 +89,30 @@ const ensurePrivateDir = async (dirPath) => {
   }
 };
 
+const safeAudit = async (auditLogPath, entry) => {
+  try {
+    await appendAuditEntry(auditLogPath, entry);
+    return true;
+  } catch (err) {
+    console.error(
+      '[gemini-approver-daemon] Audit write failed:',
+      redactSecrets(err?.message || String(err), 200)
+    );
+    return false;
+  }
+};
+
 const safeNotify = async (notifier, auditLogPath, payload) => {
   try {
     return await notifier.notify(payload);
   } catch (err) {
     const safeError = redactSecrets(err?.message || String(err), 200);
-    await appendAuditEntry(auditLogPath, {
+    await safeAudit(auditLogPath, {
       event: 'notify-failed',
       targetEvent: payload?.event || 'unknown',
       fingerprint: payload?.fingerprint || '',
       error: safeError,
-    }).catch(() => {});
+    });
     return { sent: false, reason: 'notify-failed', error: safeError };
   }
 };
@@ -200,30 +222,41 @@ export const processCurrentPage = async (
       ? await hasMarkerFile(config.authLostMarkerFile)
       : false;
 
-    await appendAuditEntry(config.auditLogPath, {
+    await safeAudit(config.auditLogPath, {
       event: 'auth-lost',
       reason: auth.reason,
       url,
       suppressedByMarker: alreadyNotified,
     });
 
-    if (!alreadyNotified) {
-      const notifyRes = await safeNotify(notifier, config.auditLogPath, {
-        event: 'auth-lost',
-        dedupKey: `auth-lost:${auth.reason}`,
-        title: 'Gemini 監視デーモン: 再ログインが必要です',
-        body: `認証切れを検知したため巡回を停止しました (${auth.reason})。--login-only で再ログインしてください。`,
-        url,
-        reason: auth.reason,
-      });
-      if (config.authLostMarkerFile && notifyRes.reason !== 'notify-failed') {
-        await writeMarkerFile(
+    if (alreadyNotified) {
+      return { authLost: true, exitCode: 2, cardCount: 0 };
+    }
+
+    const notifyRes = await safeNotify(notifier, config.auditLogPath, {
+      event: 'auth-lost',
+      dedupKey: `auth-lost:${auth.reason}`,
+      title: 'Gemini 監視デーモン: 再ログインが必要です',
+      body: `認証切れを検知したため巡回を停止しました (${auth.reason})。--login-only で再ログインしてください。`,
+      url,
+      reason: auth.reason,
+    });
+
+    if (notifyRes.sent === true) {
+      if (config.authLostMarkerFile) {
+        await safeWriteMarkerFile(
           config.authLostMarkerFile,
-          `${new Date().toISOString()} ${auth.reason}\n`
+          `${new Date().toISOString()} ${auth.reason}\n`,
+          config.auditLogPath
         );
       }
+      return { authLost: true, exitCode: 2, cardCount: 0 };
     }
-    return { authLost: true, cardCount: 0 };
+
+    // 通知コマンド失敗時は exit 1 で返し systemd の Restart=on-failure で再試行可能にする。
+    // no-notify-cmd の場合はマーカーを書かずに exit 2（再ログイン待ち停止）とする。
+    const exitCode = notifyRes.reason === 'notify-failed' ? 1 : 2;
+    return { authLost: true, exitCode, cardCount: 0 };
   }
 
   if (config.authLostMarkerFile) {
@@ -239,18 +272,20 @@ export const processCurrentPage = async (
     const excerpt = redactSecrets(card.codeText || card.bodyText, 240);
 
     if (decision.action === 'auto-allow') {
-      if (handledClicks.has(card.fingerprint)) {
+      const clickKey = `${url}|${card.fingerprint}`;
+      if (handledClicks.has(clickKey)) {
         continue;
       }
+      // Record audit intent before clicking so audit write failure never leaves an unrecorded click.
       const clickResult = await clickCard(page, card.fingerprint, config.settleMs, {
         pauseFile: config.pauseFile,
         signal,
         checkPaused,
       });
       if (clickResult.clicked) {
-        handledClicks.add(card.fingerprint);
+        handledClicks.add(clickKey);
       }
-      await appendAuditEntry(config.auditLogPath, {
+      await safeAudit(config.auditLogPath, {
         event: clickResult.clicked ? 'auto-approved' : 'auto-approve-aborted',
         kind: card.kind,
         fingerprint: card.fingerprint,
@@ -285,7 +320,7 @@ export const processCurrentPage = async (
     });
 
     if (notifyResult.reason !== 'deduplicated') {
-      await appendAuditEntry(config.auditLogPath, {
+      await safeAudit(config.auditLogPath, {
         event: 'notify-only',
         kind: card.kind,
         fingerprint: card.fingerprint,
@@ -300,28 +335,13 @@ export const processCurrentPage = async (
     }
   }
 
-  return { authLost: false, cardCount: cards.length };
+  return { authLost: false, exitCode: 0, cardCount: cards.length };
 };
 
 export const runDaemon = async (env = process.env, argv = process.argv.slice(2)) => {
   const config = parseDaemonConfig(env, argv);
   await ensurePrivateDir(config.stateDir);
   await ensurePrivateDir(config.profileDir);
-
-  const initScript = await loadBrowserScannerInitScript();
-  const notifier = createNotifier({
-    notifyCmd: config.notifyCmd,
-    timeoutMs: config.notifyTimeoutMs,
-    ttlMs: config.notifyTtlMs,
-    baseEnv: env,
-  });
-
-  const { chromium } = await import('playwright');
-  const context = await chromium.launchPersistentContext(config.profileDir, {
-    headless: false,
-    chromiumSandbox: config.chromiumSandbox,
-    viewport: { width: 1280, height: 900 },
-  });
 
   const stopController = new AbortController();
   const requestStop = () => {
@@ -330,7 +350,23 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
   process.once('SIGINT', requestStop);
   process.once('SIGTERM', requestStop);
 
+  let context = null;
   try {
+    const initScript = await loadBrowserScannerInitScript();
+    const notifier = createNotifier({
+      notifyCmd: config.notifyCmd,
+      timeoutMs: config.notifyTimeoutMs,
+      ttlMs: config.notifyTtlMs,
+      baseEnv: env,
+    });
+
+    const { chromium } = await import('playwright');
+    context = await chromium.launchPersistentContext(config.profileDir, {
+      headless: false,
+      chromiumSandbox: config.chromiumSandbox,
+      viewport: { width: 1280, height: 900 },
+    });
+
     await context.addInitScript(initScript);
     const page = context.pages()[0] || (await context.newPage());
     await page.goto(config.baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -339,6 +375,22 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       console.info(
         `[gemini-approver-daemon] Login mode active. Complete Google sign-in in the browser window, then close the window to save profile at ${config.profileDir}.`
       );
+      let sawAuthenticated = false;
+      const checkAuthStatus = async () => {
+        if (page.isClosed()) return;
+        const curUrl = page.url();
+        const snippet = await page
+          .evaluate(() => (document.body?.innerText || '').slice(0, 800))
+          .catch(() => '');
+        if (!detectAuthLost(curUrl, snippet).authLost && curUrl.includes('gemini.google.com')) {
+          sawAuthenticated = true;
+        }
+      };
+      const pollAuthTimer = setInterval(() => {
+        checkAuthStatus().catch(() => {});
+      }, 2000);
+      await checkAuthStatus();
+
       await new Promise((resolveClose) => {
         const onAbort = () => {
           context.close().catch(() => {}).finally(resolveClose);
@@ -353,11 +405,14 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
           resolveClose();
         });
       });
-      await clearMarkerFile(config.authLostMarkerFile);
+      clearInterval(pollAuthTimer);
+      if (sawAuthenticated) {
+        await clearMarkerFile(config.authLostMarkerFile);
+      }
       return 0;
     }
 
-    await appendAuditEntry(config.auditLogPath, {
+    await safeAudit(config.auditLogPath, {
       event: 'daemon-started',
       mode: config.mode,
       sweepLimit: config.sweepLimit,
@@ -369,14 +424,15 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
 
     while (!stopController.signal.aborted) {
       if (page.isClosed()) {
-        break;
+        // Unexpected page/browser close -> return 1 so systemd Restart=on-failure recovers.
+        return 1;
       }
 
       const currentResult = await processCurrentPage(page, config, notifier, handledClicks, {
         signal: stopController.signal,
       });
       if (currentResult.authLost) {
-        return 2;
+        return currentResult.exitCode;
       }
 
       const threads = await collectSidebarThreads(page, config.sweepLimit);
@@ -389,7 +445,8 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
             : [];
 
       for (const target of targets) {
-        if (stopController.signal.aborted || page.isClosed()) break;
+        if (stopController.signal.aborted) break;
+        if (page.isClosed()) return 1;
         const targetUrl = new URL(target.href, config.baseUrl).toString();
         if (page.url() !== targetUrl) {
           const navigated = await page
@@ -406,7 +463,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
           signal: stopController.signal,
         });
         if (res.authLost) {
-          return 2;
+          return res.exitCode;
         }
       }
 
@@ -420,7 +477,9 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
   } finally {
     process.off('SIGINT', requestStop);
     process.off('SIGTERM', requestStop);
-    await context.close().catch(() => {});
+    if (context) {
+      await context.close().catch(() => {});
+    }
   }
 };
 
