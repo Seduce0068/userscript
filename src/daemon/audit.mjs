@@ -12,9 +12,9 @@ const SECRET_PATTERNS = [
     replacement: '[REDACTED_PRIVATE_KEY]',
   },
   {
-    // JSON-quoted Authorization / Cookie / Set-Cookie headers
-    regex: /"(Authorization|(?:Set-)?Cookie)"\s*:\s*"(?:[^"\\\r\n]|\\.)*"/gi,
-    replacement: '"$1": "[REDACTED]"',
+    // JSON / single-quoted Authorization / Cookie / Set-Cookie headers
+    regex: /(["'])(Authorization|(?:Set-)?Cookie)\1\s*:\s*(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')/gi,
+    replacement: '$1$2$1: "[REDACTED]"',
   },
   {
     // Plain Authorization header regardless of scheme (Bearer, Basic, ApiKey, Digest, AWS4, etc.)
@@ -33,28 +33,28 @@ const SECRET_PATTERNS = [
   { regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g, replacement: '[REDACTED_GOOGLE_KEY]' },
   { regex: /\bsk-[A-Za-z0-9_-]{16,}\b/g, replacement: '[REDACTED_API_KEY]' },
   {
-    // JSON / quoted values (supports escaped quotes like "abc\"def")
+    // JSON / single-quoted / double-quoted secret key values (supports escaped quotes and bare "code")
     regex:
-      /("?)([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|authorization|signature)[A-Za-z0-9_-]*)("?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')/gi,
+      /(["']?)([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|authorization|signature)[A-Za-z0-9_-]*|code)(["']?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')/gi,
     replacement: '$1$2$3[REDACTED]',
   },
   {
-    // Colon-separated unquoted header/config values (e.g. API_KEY: abc def)
+    // Colon-separated unquoted header/config values (e.g. API_KEY: abc def, code: xyz)
     regex:
-      /\b([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|signature)[A-Za-z0-9_-]*)\s*:\s*[^\r\n,;}\]]+/gi,
+      /\b([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|authorization|signature)[A-Za-z0-9_-]*|code)\s*:\s*[^\r\n,;}\]]+/gi,
     replacement: '$1: [REDACTED]',
   },
   {
-    // Equals-separated unquoted key=value (includes standalone code= / auth_code=)
+    // Equals-separated unquoted key=value (includes standalone code= / Authorization= / auth_code=)
     regex:
-      /\b([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|signature)[A-Za-z0-9_-]*|code)\s*=\s*[^\s"',;}\]]+/gi,
+      /\b([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|authorization|signature)[A-Za-z0-9_-]*|code)\s*=\s*[^\s"',;}\]]+/gi,
     replacement: '$1=[REDACTED]',
   },
 ];
 
 /**
  * URL から userinfo（user:pass@）・クエリ文字列・フラグメントを除去して正規化する。
- * 不正ポートやスキーム相対 URL（//user:pass@host/...）でもフォールバックで確実に除去する。
+ * 不正ポートや複数 @、スキーム相対 URL（//user:pass@host/...）でもフォールバックで確実に除去する。
  */
 export const sanitizeUrl = (rawUrl) => {
   if (!rawUrl) return '';
@@ -66,7 +66,7 @@ export const sanitizeUrl = (rawUrl) => {
     return `${prefix}${u.host}${u.pathname}`;
   } catch {
     return input
-      .replace(/(\/\/)[^/@\s]+@/g, '$1')
+      .replace(/(\/\/)[^/\s]+@/g, '$1')
       .replace(/[?#][^\s"'<>]*/g, '');
   }
 };

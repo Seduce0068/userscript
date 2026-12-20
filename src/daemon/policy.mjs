@@ -22,9 +22,9 @@ export const DEFAULT_DENY_PATTERNS = [
 /**
  * auto-allow 時に codeText 内に含まれていたら無条件で拒否するシェルメタ文字・難読化文字。
  * クォート分割 (r'm', rm -"rf")・バックスラッシュ (r\m)・コマンド連結 (&&, ;, |)・
- * サブシェル/プロセス置換 ($(...), <(...), (...), {...})・変数展開 (${IFS}) を一括遮断する。
+ * サブシェル/プロセス置換 ($(...), <(...), (...), {...})・変数展開 (${IFS})・改行/タブを一括遮断する。
  */
-const SHELL_METACHAR_REGEX = /[;&|`$(){}<>\\!'"\r\n]/;
+const SHELL_METACHAR_REGEX = /[;&|`$(){}<>\\!'"\r\n\t\v\f]/;
 
 const DEFAULT_MAX_CODE_LENGTH = 4000;
 const MIN_POLL_INTERVAL_MS = 3000;
@@ -35,25 +35,14 @@ const MAX_SWEEP_LIMIT = 10;
 const DEFAULT_SETTLE_MS = 500;
 const DEFAULT_NOTIFY_TTL_MS = 30 * 60 * 1000;
 
-const WRAPPER_COMMANDS = new Set([
-  'command',
-  'env',
-  'exec',
-  'nice',
-  'nohup',
-  'stdbuf',
-  'time',
-  'timeout',
-  'xargs',
-  'busybox',
-]);
-
 const stripQuotes = (token) => String(token || '').replace(/["'\\]/g, '').trim();
 
 const checkTokenSliceForDestructive = (rawTokens) => {
   const tokens = rawTokens.map(stripQuotes).filter(Boolean);
   if (tokens.length === 0) return { matched: false, pattern: null };
 
+  // Scan every token position so wrapper arguments (env -u HOME, timeout -s KILL 1, exec -a foo, ssh host)
+  // or multi-command lines never hide a destructive rm/chmod invocation.
   for (let start = 0; start < tokens.length; start += 1) {
     let idx = start;
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
@@ -96,15 +85,6 @@ const checkTokenSliceForDestructive = (rawTokens) => {
         return { matched: true, pattern: 'chmod-world-writable' };
       }
     }
-
-    if (
-      !WRAPPER_COMMANDS.has(cmd) &&
-      !tokens[idx].startsWith('-') &&
-      !/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]) &&
-      !/^\d+$/.test(tokens[idx])
-    ) {
-      break;
-    }
   }
 
   return { matched: false, pattern: null };
@@ -129,10 +109,53 @@ export const detectDestructiveShellCommand = (text) => {
   return { matched: false, pattern: null };
 };
 
+const hasUnescapedTrailingDollar = (src) => {
+  if (!src.endsWith('$')) return false;
+  let backslashes = 0;
+  for (let i = src.length - 2; i >= 0 && src[i] === '\\'; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 0;
+};
+
+const hasTopLevelAlternation = (src) => {
+  let inCharClass = false;
+  let parenDepth = 0;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+    } else if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (ch === '|' && parenDepth === 0) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const isAnchoredSource = (src) => {
+  if (typeof src !== 'string' || src.length < 2) return false;
+  if (!src.startsWith('^')) return false;
+  if (!hasUnescapedTrailingDollar(src)) return false;
+  if (hasTopLevelAlternation(src)) return false;
+  return true;
+};
+
 export const isAnchoredPattern = (pattern) => {
   if (!(pattern instanceof RegExp)) return false;
-  const src = pattern.source;
-  return src.startsWith('^') && src.endsWith('$');
+  if (pattern.multiline) return false;
+  return isAnchoredSource(pattern.source);
 };
 
 export const parsePatternList = (raw, { requireAnchored = false } = {}) => {
@@ -160,8 +183,10 @@ export const parsePatternList = (raw, { requireAnchored = false } = {}) => {
   }
 
   return items.map((pattern) => {
-    if (requireAnchored && (!pattern.startsWith('^') || !pattern.endsWith('$'))) {
-      throw new Error(`Allow pattern must be anchored with ^...$: ${pattern}`);
+    if (requireAnchored && !isAnchoredSource(pattern)) {
+      throw new Error(
+        `Allow pattern must be anchored with ^...$ without top-level alternation: ${pattern}`
+      );
     }
     return new RegExp(pattern, 'i');
   });
@@ -249,9 +274,9 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
 /**
  * 承認カードを Fail-Closed で分類する。
  * 1) notify-only / PAUSE / kind / code長を検証
- * 2) codeText にシェルメタ文字・クォート・難読化が含まれる場合は無条件で notify-only
+ * 2) codeText にシェルメタ文字・クォート・難読化・改行/タブが含まれる場合は無条件で notify-only
  * 3) 破壊的コマンドおよび deny パターンを優先評価
- * 4) ^...$ でアンカーされた allowPatterns が codeText（なければ bodyText）に完全一致した場合のみ auto-allow
+ * 4) ^...$ で安全にアンカーされた allowPatterns が codeText（なければ bodyText）に完全一致した場合のみ auto-allow
  */
 export const classifyApprovalCard = (card, config, options = {}) => {
   const paused = Boolean(options.paused);

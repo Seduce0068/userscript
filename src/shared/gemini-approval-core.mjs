@@ -93,8 +93,8 @@ export const extractNonButtonText = (card, buttons) => {
 };
 
 /**
- * カード内のコードブロック（pre/code）のテキストを抽出する。
- * デーモン側のポリシー分類でコマンド内容を検査するために使用する。
+ * カード内のコードブロック（pre/code）のテキストを改行・タブを保持したまま抽出する。
+ * デーモン側のポリシー分類で複数行コマンドやシェルメタ文字を正確に検査するために使用する。
  */
 export const extractCodeBlocksText = (card) => {
   if (!card || typeof card.querySelectorAll !== 'function') return '';
@@ -102,7 +102,7 @@ export const extractCodeBlocksText = (card) => {
   const seen = new Set();
   const parts = [];
   for (const el of blocks) {
-    const text = norm(el.textContent);
+    const text = String(el.textContent || '').trim();
     if (text && !seen.has(text)) {
       seen.add(text);
       parts.push(text);

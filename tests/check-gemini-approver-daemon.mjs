@@ -105,12 +105,12 @@ const check = (cond, msg) => {
   assertions += 1;
 };
 
-// 1. Shared core extracts body text (without pre/code) and code text separately
+// 1. Shared core extracts body text (without pre/code) and preserves newlines/tabs in codeText
 {
   const root = new MockElement('html');
   const dialog = new MockElement('div', '', { role: 'dialog' });
   dialog.appendChild(new MockElement('p', 'この操作を続行してもよろしいですか？'));
-  dialog.appendChild(new MockElement('pre', 'pc-cli status && git status'));
+  dialog.appendChild(new MockElement('pre', 'pc-cli status\nrm -rf /tmp/x'));
   dialog.appendChild(new MockElement('button', '許可しない'));
   dialog.appendChild(new MockElement('button', '許可する'));
   root.appendChild(dialog);
@@ -127,21 +127,41 @@ const check = (cond, msg) => {
         !matches[0].bodyText.includes('pc-cli status'),
       'extractNonButtonText excludes pre/code blocks from bodyText'
     );
-    check(matches[0].codeText === 'pc-cli status && git status', 'extractCodeBlocksText captures pre/code content');
+    check(
+      matches[0].codeText === 'pc-cli status\nrm -rf /tmp/x',
+      'extractCodeBlocksText preserves raw newlines in pre/code content'
+    );
     const fp2 = buildCardFingerprint('task', matches[0].bodyText, matches[0].codeText, matches[0].allowLabel);
     check(matches[0].fingerprint === fp2, 'buildCardFingerprint is deterministic');
     check(extractNonButtonText(dialog, dialog.querySelectorAll('button')).length > 0, 'extractNonButtonText works directly');
-    check(extractCodeBlocksText(dialog) === 'pc-cli status && git status', 'extractCodeBlocksText works directly');
+    check(extractCodeBlocksText(dialog) === 'pc-cli status\nrm -rf /tmp/x', 'extractCodeBlocksText preserves multiline text directly');
+
+    // End-to-end: multiline codeText from DOM is rejected even with broad anchored allow pattern
+    const broadCfg = parseDaemonConfig(
+      {
+        GEMINI_APPROVER_MODE: 'auto-allow',
+        GEMINI_APPROVER_ALLOW_PATTERNS: JSON.stringify(['^pc-cli .*$', '^echo .*$']),
+      },
+      []
+    );
+    const mlDecision = classifyApprovalCard(matches[0], broadCfg);
+    check(
+      mlDecision.action === 'notify-only' && mlDecision.reason === 'matched-deny-pattern',
+      'Multiline DOM codeText (pc-cli status\\nrm -rf /tmp/x) is blocked by policy'
+    );
   } finally {
     globalThis.HTMLElement = origHtmlElement;
   }
 }
 
-// 2. Policy classifier is strictly Fail-Closed & rejects unanchored allow patterns / non-string JSON
+// 2. Policy classifier is strictly Fail-Closed & enforces strong ^...$ anchor validation
 {
   const defaultCfg = parseDaemonConfig({}, []);
   check(defaultCfg.mode === 'notify-only', 'Default mode is notify-only');
   check(defaultCfg.allowPatterns.length === 0, 'Default allowPatterns is empty');
+
+  const dryRunOverrideCfg = parseDaemonConfig({ GEMINI_APPROVER_MODE: 'auto-allow' }, ['--dry-run']);
+  check(dryRunOverrideCfg.mode === 'notify-only', '--dry-run CLI flag overrides GEMINI_APPROVER_MODE=auto-allow');
 
   const card = {
     kind: 'task',
@@ -159,18 +179,39 @@ const check = (cond, msg) => {
     'auto-allow with empty allowlist fails closed to notify-only'
   );
 
-  // Unanchored allow patterns are rejected at config parse AND skipped in classifier
-  assert.throws(
-    () => parseDaemonConfig({ GEMINI_APPROVER_ALLOW_PATTERNS: 'pc-cli status' }, []),
-    /must be anchored/
+  const autoCfgValid = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_MODE: 'auto-allow',
+      GEMINI_APPROVER_ALLOW_PATTERNS: '^(?:pc-cli status|git status)$',
+    },
+    []
   );
-  assertions += 1;
-
-  const manualUnanchoredCfg = { ...autoCfgEmpty, allowPatterns: [/pc-cli status/i] };
   check(
-    classifyApprovalCard(card, manualUnanchoredCfg).action === 'notify-only',
-    'Unanchored RegExp in allowPatterns is ignored (fail-closed)'
+    classifyApprovalCard(card, autoCfgValid, { paused: true }).reason === 'paused-kill-switch',
+    'PAUSE flag overrides auto-allow to paused-kill-switch'
   );
+  check(
+    classifyApprovalCard(card, autoCfgValid, { paused: false }).action === 'auto-allow',
+    'Grouped alternation inside ^(...)$ is accepted and auto-allowed'
+  );
+
+  // Weak/unanchored allow patterns are rejected at config parse AND skipped in classifier
+  for (const badPattern of ['pc-cli status', '^pc-cli status|whatever$', '^a|.*$', '^foo\\$']) {
+    assert.throws(
+      () => parseDaemonConfig({ GEMINI_APPROVER_ALLOW_PATTERNS: badPattern }, []),
+      /must be anchored/
+    );
+    assertions += 1;
+  }
+
+  for (const badRegex of [/pc-cli status/i, /^pc-cli status|whatever$/i, /^pc-cli status\$/i, /^pc-cli status$/m]) {
+    const manualBadCfg = { ...autoCfgEmpty, allowPatterns: [badRegex] };
+    check(
+      classifyApprovalCard({ ...card, codeText: 'pc-cli status --danger' }, manualBadCfg).action === 'notify-only' &&
+        classifyApprovalCard(card, manualBadCfg).action === 'notify-only',
+      `Weak/unanchored/multiline RegExp ${badRegex} is ignored (fail-closed)`
+    );
+  }
 
   assert.throws(() => parsePatternList('[null]'), /non-empty strings/);
   assertions += 1;
@@ -182,7 +223,7 @@ const check = (cond, msg) => {
   check(invalidKindsCfg.allowKinds.length === 0, 'Invalid ALLOW_KINDS fails closed to empty array');
 }
 
-// 3. H1: Shell metacharacters & all obfuscated destructive variants are blocked unconditionally
+// 3. H1: Shell metacharacters, multiline/tab commands & all obfuscated destructive variants are blocked
 {
   const anchoredCfg = parseDaemonConfig(
     {
@@ -205,6 +246,13 @@ const check = (cond, msg) => {
   );
 
   const bypassCommands = [
+    'pc-cli status\nrm -rf /tmp/x',
+    'echo hi\nchmod 777 /tmp/x',
+    'pc-cli\tstatus',
+    'env -u HOME rm -rf /tmp/x',
+    'timeout -s KILL 1 rm -rf /tmp/x',
+    'exec -a foo rm -rf /tmp/x',
+    'ssh host rm -rf /',
     'pc-cli status; rm -fr /tmp/x',
     'pc-cli status && rm -fR /tmp/x',
     'pc-cli status && rm -rfv /tmp/x',
@@ -237,7 +285,18 @@ const check = (cond, msg) => {
     check(res.action === 'notify-only' && res.reason === 'matched-deny-pattern', `Deny blocks variant: ${cmd}`);
   }
 
-  check(detectDestructiveShellCommand('rm -r /tmp/safe').matched === false, 'Non-force rm is not flagged by rm-recursive-force');
+  check(
+    detectDestructiveShellCommand('env -u HOME rm -rf /tmp/x').matched === true,
+    'detectDestructiveShellCommand catches env -u HOME rm -rf'
+  );
+  check(
+    detectDestructiveShellCommand('ssh host rm -rf /').matched === true,
+    'detectDestructiveShellCommand catches ssh host rm -rf'
+  );
+  check(
+    detectDestructiveShellCommand('rm -r /tmp/safe').matched === false,
+    'Non-force rm is not flagged by rm-recursive-force'
+  );
 }
 
 // 4. Config parser clamps intervals/sweep limits and parses anchored newline patterns
@@ -256,11 +315,15 @@ const check = (cond, msg) => {
   check(parsePatternList('').length === 0, 'Empty pattern string returns empty array');
 }
 
-// 5. Auth-loss detector & strict isAuthenticatedGeminiPage
+// 5. Auth-loss detector (including Japanese prompt) & strict isAuthenticatedGeminiPage
 {
   check(
     detectAuthLost('https://accounts.google.com/v3/signin/identifier').authLost === true,
     'Detects redirect to accounts.google.com'
+  );
+  check(
+    detectAuthLost('https://gemini.google.com/app', 'ログイン アカウントを選択').authLost === true,
+    'Detects Japanese sign-in prompt'
   );
   check(
     detectAuthLost('https://gemini.google.com/app/abc123?ref=accounts.google.com', '新しいチャット').authLost === false,
@@ -280,14 +343,20 @@ const check = (cond, msg) => {
   );
 }
 
-// 6. H3: Audit logger redacts ALL residual secret formats (Digest/AWS4/ApiKey/JSON Cookie/escaped quotes/malformed URLs/non-http URLs/code=/API_KEY:)
+// 6. H3: Audit logger redacts ALL secret formats (including bare code, single-quoted dicts, Authorization=, multi-@ URLs)
 {
   const samples = [
     ['Authorization: ApiKey "secret_api_val"', 'secret_api_val'],
     ['Authorization: Digest username="Mufasa", response="6629fae49393a05397450978507c4ef1"', '6629fae49393a05397450978507c4ef1'],
     ['Authorization: AWS4-HMAC-SHA256 Credential=AKIA/2026, Signature=deadbeef1234567890', 'deadbeef1234567890'],
+    ['Authorization=raw_auth_eq_secret', 'raw_auth_eq_secret'],
     ['{"Cookie":"sessionid=json_cookie_secret","Set-Cookie":"sid=set_cookie_secret"}', 'json_cookie_secret'],
     ['{"Cookie":"sessionid=json_cookie_secret","Set-Cookie":"sid=set_cookie_secret"}', 'set_cookie_secret'],
+    ['{"code": "json_bare_code_secret"}', 'json_bare_code_secret'],
+    ['code: colon_bare_code_secret', 'colon_bare_code_secret'],
+    ["{'password': 'single_quoted_pw_secret'}", 'single_quoted_pw_secret'],
+    ['https://a@b:multi_at_pass@host:99999/path?code=multi_at_code', 'multi_at_pass'],
+    ['https://a@b:multi_at_pass@host:99999/path?code=multi_at_code', 'multi_at_code'],
     ['https://user:badportpass@host:99999/path?code=badportcode', 'badportpass'],
     ['https://user:badportpass@host:99999/path?code=badportcode', 'badportcode'],
     ['https://user:parenpass@host/path_(x)?code=parencode', 'parenpass'],
@@ -308,8 +377,8 @@ const check = (cond, msg) => {
   }
 
   check(
-    sanitizeUrl('https://user:pass@host:99999/path?code=abc') === 'https://host:99999/path',
-    'sanitizeUrl strips userinfo & query even on malformed port'
+    sanitizeUrl('https://a@b:pass@host:99999/path?code=abc') === 'https://host:99999/path',
+    'sanitizeUrl strips multi-@ userinfo & query even on malformed port'
   );
 
   const dir = await mkdtemp(join(tmpdir(), 'gemini-approver-test-'));
@@ -355,6 +424,21 @@ const check = (cond, msg) => {
   );
   assertions += 1;
 
+  let attempts = 0;
+  const flakyNotifier = createNotifier({
+    notifyCmd: 'fake',
+    ttlMs: 60000,
+    execFn: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('transient failure');
+      return { stdout: '', stderr: '' };
+    },
+  });
+  await assert.rejects(() => flakyNotifier.notify({ fingerprint: 'fp-flaky', body: 'a' }, 1000), /transient failure/);
+  assertions += 1;
+  const retryRes = await flakyNotifier.notify({ fingerprint: 'fp-flaky', body: 'a' }, 2000);
+  check(retryRes.sent === true && attempts === 2, 'Failed notify rolls back dedup so immediate retry succeeds');
+
   const silentNotifier = createNotifier({ notifyCmd: '' });
   const s1 = await silentNotifier.notify({ fingerprint: 'fp-silent', body: 'a' }, 1000);
   const s2 = await silentNotifier.notify({ fingerprint: 'fp-silent', body: 'a' }, 2000);
@@ -364,7 +448,7 @@ const check = (cond, msg) => {
   );
 }
 
-// 8. H2 + pre-click audit + dry-run auditDedup + PAUSE mid-settle abort
+// 8. H2 + pre-click audit + dry-run auditDedup + PAUSE mid-settle abort + marker write failure
 {
   const dir = await mkdtemp(join(tmpdir(), 'gemini-daemon-runtime-'));
   try {
@@ -445,6 +529,21 @@ const check = (cond, msg) => {
     check(
       resNotifyFail.authLost === true && resNotifyFail.exitCode === 1,
       'H2: auth-lost notify failure returns exitCode 1 so systemd retries'
+    );
+
+    // Marker write failure returns exitCode 1
+    const badMarkerCfg = {
+      ...cfg,
+      authLostMarkerFile: join(auditLogPath, 'cannot-be-dir', 'auth-lost.marker'),
+    };
+    const okNotifierForBadMarker = createNotifier({
+      notifyCmd: 'fake',
+      execFn: async () => ({ stdout: '', stderr: '' }),
+    });
+    const resBadMarker = await processCurrentPage(fakeAuthPage, badMarkerCfg, okNotifierForBadMarker, new Set());
+    check(
+      resBadMarker.authLost === true && resBadMarker.exitCode === 2,
+      'H2: marker write failure does not throw and still exits cleanly with exitCode 2'
     );
 
     let notifyCount = 0;

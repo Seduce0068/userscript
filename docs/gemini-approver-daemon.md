@@ -34,8 +34,8 @@ GEMINI_APPROVER_NOTIFY_CMD='notify-send "$GEMINI_NOTIFY_TITLE" "$GEMINI_NOTIFY_B
 - **キルスイッチ**：`touch ~/.local/state/gemini-approver-daemon/PAUSE` を置くと、実行中でもカード単位およびクリック直前（`settleMs` 待機後）に再確認され、即座に `notify-only` へ落ちます。`PAUSE` の権限エラー等（`ENOENT` 以外）も Fail-Closed で停止側（paused）として扱います。
 - **自動承認の有効化（ドライラン確認後）**：以下の 2 つを**両方**明示指定した場合のみ `auto-allow` が動きます（空の許可リスト・不正な `GEMINI_APPROVER_ALLOW_KINDS` はいずれも Fail-Closed で `notify-only` になります）。
   - `GEMINI_APPROVER_MODE=auto-allow`
-  - `GEMINI_APPROVER_ALLOW_PATTERNS`（改行区切りまたは JSON 配列の正規表現。`codeText` があるカードは `codeText` 単体、ない場合は `bodyText` に対して評価されるため、`^pc-cli status$` のように `^...$` でアンカーすることを推奨します）
-- 危険コマンド（ラッパー・引用符・順序不問の `rm -rf` / `env -i rm -rf` / `rm "-rf"`、`chmod 666/777`、`sh -c`、`$(...)`、バッククォート、`sudo`、`curl|sh`、`wget|sh`、送信・削除・公開・購入等）は許可リストより優先して `notify-only` に倒します。
+  - `GEMINI_APPROVER_ALLOW_PATTERNS`（改行区切りまたは JSON 配列の正規表現。`codeText` があるカードは `codeText` 単体、ない場合は `bodyText` に対して評価されるため、`^pc-cli status$` や `^(?:pc-cli status|git status)$` のように `^...$` でアンカーすることが**必須**です。未アンカーやトップレベル `|` を含むパターンは起動時に拒否されます）
+- 危険コマンド（複数行コマンド・シェルメタ文字・ラッパー・引用符・順序不問の `rm -rf` / `env -u HOME rm -rf` / `rm "-rf"`、`chmod 666/777`、`sh -c`、`$(...)`、バッククォート、`sudo`、`curl|sh`、`wget|sh`、送信・削除・公開・購入等）は許可リストより優先して `notify-only` に倒します。
 - **認証切れ時の動作**：Google ログイン画面へのリダイレクト等を検知すると、通知成功時のみ永続マーカー（`auth-lost.marker`）を記録して終了コード `2` で停止します。通知コマンドが失敗した場合は終了コード `1` を返し、`systemd` の再起動で再試行します。
 
 ## 4. `systemd --user` ユニット雛形
