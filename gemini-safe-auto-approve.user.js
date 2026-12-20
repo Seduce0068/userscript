@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini: auto-approve task confirmation cards
 // @namespace    https://github.com/Seduce0068
-// @version      0.2.2
-// @description  Gemini Task の確認ダイアログ／確認カード（許可・拒否ボタンペア＋確認文言を含む限定境界）を自動押下する。コマンド内容の個別フィルタは行わない。
+// @version      0.3.0
+// @description  Gemini Task の確認ダイアログ／確認カードおよび MCP アプリ許可カード（許可・拒否ボタンペア＋確認文言を含む限定境界）を自動押下する。コマンド内容の個別フィルタは行わない。
 // @author       Seduce0068 + gemini
 // @match        https://gemini.google.com/*
 // @grant        none
@@ -16,6 +16,7 @@
   "use strict";
   const DEBUG = false;
   const ALLOW_LABEL = /^(許可する|allow|approve|continue)$/i;
+  const MCP_ALLOW_LABEL = /^(常に許可|always allow)$/i;
   const DENY_LABEL = /^(許可しない|deny|reject|cancel|don't allow)$/i;
   const SETTLE_DELAY_MS = 500;
   const MAX_ANCESTOR_DEPTH = 4;
@@ -26,17 +27,31 @@
     "potentially unsafe",
     "\u30EA\u30B9\u30AF\u3092\u78BA\u8A8D"
   ];
+  const MCP_CONFIRMATION_MARKERS = [
+    "\u306E\u4F7F\u7528\u3092\u8A31\u53EF\u3057\u307E\u3059\u304B",
+    "\u3053\u306E\u30A2\u30D7\u30EA\u3067\u306E\u64CD\u4F5C\u3092\u8A31\u53EF\u3057",
+    "\u6B21\u56DE\u4EE5\u964D\u306F\u78BA\u8A8D\u3057\u306A\u3044\u3088\u3046\u306B\u3057\u307E\u3059",
+    "let gemini use",
+    "without asking again"
+  ];
   const logDebug = (...args) => {
     if (DEBUG) {
       console.info("[gemini-safe-auto-approve]", ...args);
     }
   };
   const norm = (value) => (value || "").replace(/\s+/g, " ").trim();
-  const isConfirmationCardText = (text) => {
+  const isConfirmationCardText = (text, kind) => {
     const normalized = norm(text);
     if (!normalized || normalized.length > MAX_CARD_TEXT_LENGTH) return false;
     const lower = normalized.toLowerCase();
-    return CONFIRMATION_MARKERS.some((marker) => lower.includes(marker.toLowerCase()));
+    const markers = kind === "mcp" ? MCP_CONFIRMATION_MARKERS : CONFIRMATION_MARKERS;
+    return markers.some((marker) => lower.includes(marker.toLowerCase()));
+  };
+  const getButtonCardKind = (btn) => {
+    const label = norm(btn.textContent);
+    if (ALLOW_LABEL.test(label)) return "task";
+    if (MCP_ALLOW_LABEL.test(label)) return "mcp";
+    return null;
   };
   const isElementVisible = (el) => {
     let cur = el;
@@ -81,7 +96,7 @@
     }
     return norm(stripped);
   };
-  const isValidConfirmationContainer = (container, allowBtn) => {
+  const isValidConfirmationContainer = (container, allowBtn, kind) => {
     if (!isElementVisible(container)) return false;
     const buttons = Array.from(container.querySelectorAll('button, [role="button"]'));
     if (buttons.length < 2 || buttons.length > MAX_CARD_BUTTONS) return false;
@@ -90,16 +105,16 @@
     );
     if (!hasDeny) return false;
     const bodyText = extractNonButtonText(container, buttons);
-    return isConfirmationCardText(bodyText);
+    return isConfirmationCardText(bodyText, kind);
   };
-  const findConfirmationCard = (allowBtn) => {
+  const findConfirmationCard = (allowBtn, kind) => {
     const dialog = allowBtn.closest('[role="dialog"], [role="alertdialog"], dialog');
     if (dialog) {
-      return isValidConfirmationContainer(dialog, allowBtn) ? dialog : null;
+      return isValidConfirmationContainer(dialog, allowBtn, kind) ? dialog : null;
     }
     let cur = allowBtn.parentElement;
     for (let i = 0; cur && i < MAX_ANCESTOR_DEPTH; i += 1, cur = cur.parentElement) {
-      if (isValidConfirmationContainer(cur, allowBtn)) {
+      if (isValidConfirmationContainer(cur, allowBtn, kind)) {
         return cur;
       }
     }
@@ -111,17 +126,18 @@
     const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
     for (const btn of buttons) {
       if (handledButtons.has(btn) || pendingButtons.has(btn)) continue;
-      if (!ALLOW_LABEL.test(norm(btn.textContent))) continue;
+      const kind = getButtonCardKind(btn);
+      if (!kind) continue;
       if (!isClickableButton(btn)) continue;
-      const card = findConfirmationCard(btn);
+      const card = findConfirmationCard(btn, kind);
       if (!card) continue;
       pendingButtons.add(btn);
       window.setTimeout(() => {
         pendingButtons.delete(btn);
         if (handledButtons.has(btn) || !btn.isConnected || !isClickableButton(btn)) return;
-        if (!findConfirmationCard(btn)) return;
+        if (!findConfirmationCard(btn, kind)) return;
         handledButtons.add(btn);
-        logDebug("Auto-approving Gemini confirmation card");
+        logDebug(`Auto-approving Gemini ${kind} confirmation card`);
         btn.click();
       }, SETTLE_DELAY_MS);
     }

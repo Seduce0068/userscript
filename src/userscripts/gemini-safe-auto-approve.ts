@@ -3,6 +3,7 @@
 
   const DEBUG = false;
   const ALLOW_LABEL = /^(許可する|allow|approve|continue)$/i;
+  const MCP_ALLOW_LABEL = /^(常に許可|always allow)$/i;
   const DENY_LABEL = /^(許可しない|deny|reject|cancel|don't allow)$/i;
   const SETTLE_DELAY_MS = 500;
   const MAX_ANCESTOR_DEPTH = 4;
@@ -15,6 +16,16 @@
     'リスクを確認',
   ];
 
+  const MCP_CONFIRMATION_MARKERS = [
+    'の使用を許可しますか',
+    'このアプリでの操作を許可し',
+    '次回以降は確認しないようにします',
+    'let gemini use',
+    'without asking again',
+  ];
+
+  type CardKind = 'task' | 'mcp';
+
   const logDebug = (...args: unknown[]): void => {
     if (DEBUG) {
       console.info('[gemini-safe-auto-approve]', ...args);
@@ -24,11 +35,19 @@
   const norm = (value: string | null | undefined): string =>
     (value || '').replace(/\s+/g, ' ').trim();
 
-  const isConfirmationCardText = (text: string): boolean => {
+  const isConfirmationCardText = (text: string, kind: CardKind): boolean => {
     const normalized = norm(text);
     if (!normalized || normalized.length > MAX_CARD_TEXT_LENGTH) return false;
     const lower = normalized.toLowerCase();
-    return CONFIRMATION_MARKERS.some((marker) => lower.includes(marker.toLowerCase()));
+    const markers = kind === 'mcp' ? MCP_CONFIRMATION_MARKERS : CONFIRMATION_MARKERS;
+    return markers.some((marker) => lower.includes(marker.toLowerCase()));
+  };
+
+  const getButtonCardKind = (btn: Element): CardKind | null => {
+    const label = norm(btn.textContent);
+    if (ALLOW_LABEL.test(label)) return 'task';
+    if (MCP_ALLOW_LABEL.test(label)) return 'mcp';
+    return null;
   };
 
   const isElementVisible = (el: Element): boolean => {
@@ -83,7 +102,11 @@
     return norm(stripped);
   };
 
-  const isValidConfirmationContainer = (container: Element, allowBtn: Element): boolean => {
+  const isValidConfirmationContainer = (
+    container: Element,
+    allowBtn: Element,
+    kind: CardKind
+  ): boolean => {
     if (!isElementVisible(container)) return false;
     const buttons = Array.from(container.querySelectorAll('button, [role="button"]'));
     if (buttons.length < 2 || buttons.length > MAX_CARD_BUTTONS) return false;
@@ -92,7 +115,7 @@
     );
     if (!hasDeny) return false;
     const bodyText = extractNonButtonText(container, buttons);
-    return isConfirmationCardText(bodyText);
+    return isConfirmationCardText(bodyText, kind);
   };
 
   /**
@@ -100,15 +123,15 @@
    * なければ allowBtn の直近祖先（最大 4 階層、ボタン数・文字数上限あり）から
    * 許可/拒否ボタンペアと確認文言（ボタン文字・コードブロック除外後）が一致する最小共通祖先のみを対象とする。
    */
-  const findConfirmationCard = (allowBtn: Element): Element | null => {
+  const findConfirmationCard = (allowBtn: Element, kind: CardKind): Element | null => {
     const dialog = allowBtn.closest('[role="dialog"], [role="alertdialog"], dialog');
     if (dialog) {
-      return isValidConfirmationContainer(dialog, allowBtn) ? dialog : null;
+      return isValidConfirmationContainer(dialog, allowBtn, kind) ? dialog : null;
     }
 
     let cur: Element | null = allowBtn.parentElement;
     for (let i = 0; cur && i < MAX_ANCESTOR_DEPTH; i += 1, cur = cur.parentElement) {
-      if (isValidConfirmationContainer(cur, allowBtn)) {
+      if (isValidConfirmationContainer(cur, allowBtn, kind)) {
         return cur;
       }
     }
@@ -122,10 +145,11 @@
     const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
     for (const btn of buttons) {
       if (handledButtons.has(btn) || pendingButtons.has(btn)) continue;
-      if (!ALLOW_LABEL.test(norm(btn.textContent))) continue;
+      const kind = getButtonCardKind(btn);
+      if (!kind) continue;
       if (!isClickableButton(btn)) continue;
 
-      const card = findConfirmationCard(btn);
+      const card = findConfirmationCard(btn, kind);
       if (!card) continue;
 
       pendingButtons.add(btn);
@@ -133,9 +157,9 @@
         pendingButtons.delete(btn);
         if (handledButtons.has(btn) || !btn.isConnected || !isClickableButton(btn)) return;
         // 500ms 待機後のクリック直前にもカード境界とペアを再検証する
-        if (!findConfirmationCard(btn)) return;
+        if (!findConfirmationCard(btn, kind)) return;
         handledButtons.add(btn);
-        logDebug('Auto-approving Gemini confirmation card');
+        logDebug(`Auto-approving Gemini ${kind} confirmation card`);
         btn.click();
       }, SETTLE_DELAY_MS);
     }

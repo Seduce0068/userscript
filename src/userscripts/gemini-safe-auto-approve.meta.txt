@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini: auto-approve task confirmation cards
 // @namespace    https://github.com/Seduce0068
-// @version      0.2.2
-// @description  Gemini Task の確認ダイアログ／確認カード（許可・拒否ボタンペア＋確認文言を含む限定境界）を自動押下する。コマンド内容の個別フィルタは行わない。
+// @version      0.3.0
+// @description  Gemini Task の確認ダイアログ／確認カードおよび MCP アプリ許可カード（許可・拒否ボタンペア＋確認文言を含む限定境界）を自動押下する。コマンド内容の個別フィルタは行わない。
 // @author       Seduce0068 + gemini
 // @match        https://gemini.google.com/*
 // @grant        none
