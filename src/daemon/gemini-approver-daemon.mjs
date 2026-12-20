@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { appendAuditEntry, redactSecrets } from './audit.mjs';
 import { loadBrowserScannerInitScript } from './browser-scanner.mjs';
-import { createNotifier } from './notifier.mjs';
+import { createNotifier, NotificationDeduplicator } from './notifier.mjs';
 import { classifyApprovalCard, detectAuthLost, parseDaemonConfig } from './policy.mjs';
 
 export const abortableSleep = (ms, signal) =>
@@ -198,6 +198,17 @@ export const clickVerifiedCard = async (
   }
 };
 
+export const isAuthenticatedGeminiPage = (url, bodySnippet) => {
+  try {
+    const parsed = new URL(String(url || ''));
+    if (parsed.hostname.toLowerCase() !== 'gemini.google.com') return false;
+  } catch {
+    return false;
+  }
+  if (detectAuthLost(url, bodySnippet).authLost) return false;
+  return /new chat|新しいチャット/i.test(String(bodySnippet || ''));
+};
+
 export const processCurrentPage = async (
   page,
   config,
@@ -205,6 +216,7 @@ export const processCurrentPage = async (
   handledClicks,
   {
     signal,
+    auditDedup = new NotificationDeduplicator(config.notifyTtlMs),
     checkPaused = isPauseActive,
     scanCards = scanPageCards,
     clickCard = clickVerifiedCard,
@@ -253,13 +265,11 @@ export const processCurrentPage = async (
       return { authLost: true, exitCode: 2, cardCount: 0 };
     }
 
-    // 通知コマンド失敗時は exit 1 で返し systemd の Restart=on-failure で再試行可能にする。
-    // no-notify-cmd の場合はマーカーを書かずに exit 2（再ログイン待ち停止）とする。
     const exitCode = notifyRes.reason === 'notify-failed' ? 1 : 2;
     return { authLost: true, exitCode, cardCount: 0 };
   }
 
-  if (config.authLostMarkerFile) {
+  if (config.authLostMarkerFile && isAuthenticatedGeminiPage(url, bodySnippet)) {
     await clearMarkerFile(config.authLostMarkerFile);
   }
 
@@ -276,7 +286,21 @@ export const processCurrentPage = async (
       if (handledClicks.has(clickKey)) {
         continue;
       }
-      // Record audit intent before clicking so audit write failure never leaves an unrecorded click.
+      // Pre-click audit: if audit logging itself fails, fail closed and do NOT click.
+      const preAuditOk = await safeAudit(config.auditLogPath, {
+        event: 'auto-approve-attempt',
+        kind: card.kind,
+        fingerprint: card.fingerprint,
+        reason: decision.reason,
+        matchedPattern: decision.matchedPattern,
+        url,
+        threadTitle: pageTitle,
+        excerpt,
+      });
+      if (!preAuditOk) {
+        continue;
+      }
+
       const clickResult = await clickCard(page, card.fingerprint, config.settleMs, {
         pauseFile: config.pauseFile,
         signal,
@@ -319,7 +343,12 @@ export const processCurrentPage = async (
       reason: decision.reason,
     });
 
-    if (notifyResult.reason !== 'deduplicated') {
+    const shouldAudit =
+      notifyResult.reason === 'no-notify-cmd'
+        ? auditDedup.shouldNotify(`audit-pending:${card.fingerprint}`)
+        : notifyResult.reason !== 'deduplicated';
+
+    if (shouldAudit) {
       await safeAudit(config.auditLogPath, {
         event: 'notify-only',
         kind: card.kind,
@@ -359,6 +388,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       ttlMs: config.notifyTtlMs,
       baseEnv: env,
     });
+    const auditDedup = new NotificationDeduplicator(config.notifyTtlMs);
 
     const { chromium } = await import('playwright');
     context = await chromium.launchPersistentContext(config.profileDir, {
@@ -382,16 +412,12 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
         const snippet = await page
           .evaluate(() => (document.body?.innerText || '').slice(0, 800))
           .catch(() => '');
-        if (!detectAuthLost(curUrl, snippet).authLost && curUrl.includes('gemini.google.com')) {
+        if (isAuthenticatedGeminiPage(curUrl, snippet)) {
           sawAuthenticated = true;
         }
       };
-      const pollAuthTimer = setInterval(() => {
-        checkAuthStatus().catch(() => {});
-      }, 2000);
-      await checkAuthStatus();
 
-      await new Promise((resolveClose) => {
+      const closePromise = new Promise((resolveClose) => {
         const onAbort = () => {
           context.close().catch(() => {}).finally(resolveClose);
         };
@@ -405,7 +431,14 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
           resolveClose();
         });
       });
+
+      const pollAuthTimer = setInterval(() => {
+        checkAuthStatus().catch(() => {});
+      }, 2000);
+      await checkAuthStatus();
+      await closePromise;
       clearInterval(pollAuthTimer);
+
       if (sawAuthenticated) {
         await clearMarkerFile(config.authLostMarkerFile);
       }
@@ -424,12 +457,12 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
 
     while (!stopController.signal.aborted) {
       if (page.isClosed()) {
-        // Unexpected page/browser close -> return 1 so systemd Restart=on-failure recovers.
         return 1;
       }
 
       const currentResult = await processCurrentPage(page, config, notifier, handledClicks, {
         signal: stopController.signal,
+        auditDedup,
       });
       if (currentResult.authLost) {
         return currentResult.exitCode;
@@ -461,6 +494,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
         }
         const res = await processCurrentPage(page, config, notifier, handledClicks, {
           signal: stopController.signal,
+          auditDedup,
         });
         if (res.authLost) {
           return res.exitCode;

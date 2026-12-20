@@ -5,9 +5,8 @@ export const DEFAULT_DENY_PATTERNS = [
   /\bsudo\b/i,
   /\bmkfs(?:\.[a-z0-9]+)?\b/i,
   /\bdd\s+(?:if|of)=/i,
-  /\b(?:curl|wget)\b[^|\n]*\|\s*(?:\/[a-z0-9/_-]*\/)?(?:ba|da|z)?sh\b/i,
-  /\b(?:curl|wget)\b[\s\S]*?(?:&&|;|\n)\s*(?:\/[a-z0-9/_-]*\/)?(?:ba|da|z)?sh\b/i,
-  /\b(?:ba|da|z)?sh\s+-c\b/i,
+  /\b(?:curl|wget)\b/i,
+  /\b(?:\/[a-z0-9/_-]*\/)?(?:ba|da|z)?sh\b(?:\s+-[a-z]*c|\s+\S)/i,
   /\beval\b/i,
   /\$\([^)]*\)/,
   /`[^`]+`/,
@@ -19,6 +18,13 @@ export const DEFAULT_DENY_PATTERNS = [
   /\b(send\s+(?:an?\s+)?email|publish|purchase|checkout|payment|transfer)\b/i,
   /(送信|送付|削除|公開|購入|決済|支払い|送金|パスワード|認証情報)/,
 ];
+
+/**
+ * auto-allow 時に codeText 内に含まれていたら無条件で拒否するシェルメタ文字・難読化文字。
+ * クォート分割 (r'm', rm -"rf")・バックスラッシュ (r\m)・コマンド連結 (&&, ;, |)・
+ * サブシェル/プロセス置換 ($(...), <(...), (...), {...})・変数展開 (${IFS}) を一括遮断する。
+ */
+const SHELL_METACHAR_REGEX = /[;&|`$(){}<>\\!'"\r\n]/;
 
 const DEFAULT_MAX_CODE_LENGTH = 4000;
 const MIN_POLL_INTERVAL_MS = 3000;
@@ -42,22 +48,12 @@ const WRAPPER_COMMANDS = new Set([
   'busybox',
 ]);
 
-const stripQuotes = (token) => {
-  let t = String(token || '').trim();
-  while (
-    (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
-    (t.startsWith("'") && t.endsWith("'") && t.length >= 2)
-  ) {
-    t = t.slice(1, -1);
-  }
-  return t;
-};
+const stripQuotes = (token) => String(token || '').replace(/["'\\]/g, '').trim();
 
 const checkTokenSliceForDestructive = (rawTokens) => {
   const tokens = rawTokens.map(stripQuotes).filter(Boolean);
   if (tokens.length === 0) return { matched: false, pattern: null };
 
-  // Scan from every plausible command position (handles env -i, timeout 10, xargs, etc.)
   for (let start = 0; start < tokens.length; start += 1) {
     let idx = start;
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
@@ -73,9 +69,10 @@ const checkTokenSliceForDestructive = (rawTokens) => {
       let hasForce = false;
       for (const arg of args) {
         if (arg === '--') break;
-        if (arg === '--recursive') {
+        // GNU getopt allows abbreviated long options such as --recurs / --forc
+        if (/^--recurs/i.test(arg)) {
           hasRecursive = true;
-        } else if (arg === '--force') {
+        } else if (/^--forc/i.test(arg)) {
           hasForce = true;
         } else if (/^-[A-Za-z]+$/.test(arg)) {
           const flags = arg.slice(1);
@@ -89,19 +86,17 @@ const checkTokenSliceForDestructive = (rawTokens) => {
     }
 
     if (cmd === 'chmod') {
-      const hasWorldWritable = args.some(
-        (arg) =>
-          // Octal modes where "other" has write bit (2, 3, 6, 7), e.g., 666, 777, 0666, 2777
-          /^[0-7]{3,4}$/.test(arg) && /[2367]$/.test(arg)
-            ? true
-            : /^[augo]*\+[rwx]*w/.test(arg) || /(?:^|,)o=[rwx]*w/.test(arg)
-      );
-      if (hasWorldWritable) {
+      const hasDangerousChmod = args.some((arg) => {
+        if (/^--reference=/i.test(arg)) return true;
+        if (/^[0-7]{3,4}$/.test(arg) && /[2367]$/.test(arg)) return true;
+        if (/^[augo]*[+=][rwxst]*w/i.test(arg)) return true;
+        return false;
+      });
+      if (hasDangerousChmod) {
         return { matched: true, pattern: 'chmod-world-writable' };
       }
     }
 
-    // Only continue scanning deeper tokens if the current token is a known wrapper/flag/assignment
     if (
       !WRAPPER_COMMANDS.has(cmd) &&
       !tokens[idx].startsWith('-') &&
@@ -116,17 +111,17 @@ const checkTokenSliceForDestructive = (rawTokens) => {
 };
 
 /**
- * 順序・結合・引用符・ラッパー（env -i / xargs / timeout / busybox 等）に依存しない破壊的コマンド検出。
+ * 順序・結合・引用符・短縮長形式・ラッパーに依存しない破壊的コマンド検出。
  */
 export const detectDestructiveShellCommand = (text) => {
   const normalized = String(text || '').replace(/\\\r?\n/g, ' ');
   const segments = normalized
-    .split(/[;\n|&]+/)
+    .split(/[;\n|&(){}]+/)
     .map((s) => s.trim())
     .filter(Boolean);
 
   for (const segment of segments) {
-    const rawTokens = segment.match(/"[^"]*"|'[^']*'|[^\s]+/g) || [];
+    const rawTokens = segment.match(/[^\s]+/g) || [];
     const hit = checkTokenSliceForDestructive(rawTokens);
     if (hit.matched) return hit;
   }
@@ -134,7 +129,13 @@ export const detectDestructiveShellCommand = (text) => {
   return { matched: false, pattern: null };
 };
 
-export const parsePatternList = (raw) => {
+export const isAnchoredPattern = (pattern) => {
+  if (!(pattern instanceof RegExp)) return false;
+  const src = pattern.source;
+  return src.startsWith('^') && src.endsWith('$');
+};
+
+export const parsePatternList = (raw, { requireAnchored = false } = {}) => {
   if (!raw || typeof raw !== 'string') return [];
   const trimmed = raw.trim();
   if (!trimmed) return [];
@@ -158,7 +159,12 @@ export const parsePatternList = (raw) => {
       .filter((line) => line && !line.startsWith('#'));
   }
 
-  return items.map((pattern) => new RegExp(pattern, 'i'));
+  return items.map((pattern) => {
+    if (requireAnchored && (!pattern.startsWith('^') || !pattern.endsWith('$'))) {
+      throw new Error(`Allow pattern must be anchored with ^...$: ${pattern}`);
+    }
+    return new RegExp(pattern, 'i');
+  });
 };
 
 const clampInt = (raw, fallback, min, max) => {
@@ -199,7 +205,9 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
     );
   }
 
-  const allowPatterns = parsePatternList(env.GEMINI_APPROVER_ALLOW_PATTERNS);
+  const allowPatterns = parsePatternList(env.GEMINI_APPROVER_ALLOW_PATTERNS, {
+    requireAnchored: true,
+  });
   const extraDenyPatterns = parsePatternList(env.GEMINI_APPROVER_DENY_PATTERNS);
   const denyPatterns = [...DEFAULT_DENY_PATTERNS, ...extraDenyPatterns];
 
@@ -240,9 +248,10 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
 
 /**
  * 承認カードを Fail-Closed で分類する。
- * デフォルト（notify-only / PAUSE / 空の allowlist）では一切自動承認しない。
- * allowPatterns は codeText が存在する場合は codeText 単体（なければ bodyText）に対して評価するため、
- * ^...$ アンカー指定が意図通りに機能する。
+ * 1) notify-only / PAUSE / kind / code長を検証
+ * 2) codeText にシェルメタ文字・クォート・難読化が含まれる場合は無条件で notify-only
+ * 3) 破壊的コマンドおよび deny パターンを優先評価
+ * 4) ^...$ でアンカーされた allowPatterns が codeText（なければ bodyText）に完全一致した場合のみ auto-allow
  */
 export const classifyApprovalCard = (card, config, options = {}) => {
   const paused = Boolean(options.paused);
@@ -264,6 +273,14 @@ export const classifyApprovalCard = (card, config, options = {}) => {
 
   if (codeText.length > (config.maxCodeLength ?? DEFAULT_MAX_CODE_LENGTH)) {
     return { action: 'notify-only', reason: 'code-too-large' };
+  }
+
+  if (codeText && SHELL_METACHAR_REGEX.test(codeText)) {
+    return {
+      action: 'notify-only',
+      reason: 'matched-deny-pattern',
+      matchedPattern: 'shell-metachar-disallowed',
+    };
   }
 
   const destructive = detectDestructiveShellCommand(combined);
@@ -293,6 +310,9 @@ export const classifyApprovalCard = (card, config, options = {}) => {
 
   const allowTarget = codeText || bodyText;
   for (const pattern of allowPatterns) {
+    if (!isAnchoredPattern(pattern)) {
+      continue;
+    }
     if (pattern.test(allowTarget)) {
       return {
         action: 'auto-allow',

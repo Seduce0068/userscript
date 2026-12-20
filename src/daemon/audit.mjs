@@ -2,7 +2,8 @@ import { constants as fsConstants } from 'node:fs';
 import { chmod, mkdir, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-const INLINE_URL_REGEX = /\bhttps?:\/\/[^\s"'<>)\]]+/gi;
+// Matches http(s)://, ssh://, postgres://, and protocol-relative //user:pass@host/... URLs
+const INLINE_URL_REGEX = /(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>]+/gi;
 
 const SECRET_PATTERNS = [
   {
@@ -11,14 +12,19 @@ const SECRET_PATTERNS = [
     replacement: '[REDACTED_PRIVATE_KEY]',
   },
   {
-    // Authorization header regardless of scheme (Bearer, Basic, token, ApiKey, etc.)
-    regex: /\bAuthorization\s*:\s*[^\r\n,;"'}]+/gi,
+    // JSON-quoted Authorization / Cookie / Set-Cookie headers
+    regex: /"(Authorization|(?:Set-)?Cookie)"\s*:\s*"(?:[^"\\\r\n]|\\.)*"/gi,
+    replacement: '"$1": "[REDACTED]"',
+  },
+  {
+    // Plain Authorization header regardless of scheme (Bearer, Basic, ApiKey, Digest, AWS4, etc.)
+    regex: /\bAuthorization\s*:\s*[^\r\n}]+/gi,
     replacement: 'Authorization: [REDACTED]',
   },
   {
-    // Cookie / Set-Cookie headers
-    regex: /\b(?:Set-)?Cookie\s*:\s*[^\r\n]+/gi,
-    replacement: (match) => `${match.split(':')[0]}: [REDACTED]`,
+    // Plain Cookie / Set-Cookie headers
+    regex: /\b((?:Set-)?Cookie)\s*:\s*[^\r\n}]+/gi,
+    replacement: '$1: [REDACTED]',
   },
   { regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, replacement: 'Bearer [REDACTED]' },
   { regex: /\bBasic\s+[A-Za-z0-9+/=]{8,}/gi, replacement: 'Basic [REDACTED]' },
@@ -27,31 +33,48 @@ const SECRET_PATTERNS = [
   { regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g, replacement: '[REDACTED_GOOGLE_KEY]' },
   { regex: /\bsk-[A-Za-z0-9_-]{16,}\b/g, replacement: '[REDACTED_API_KEY]' },
   {
-    // JSON / quoted / env key-value pairs with arbitrary prefixes & suffixes
-    // (e.g. AWS_SECRET_ACCESS_KEY=..., SECRET_KEY=..., "access_token": "...", sessionid=..., code=...)
+    // JSON / quoted values (supports escaped quotes like "abc\"def")
     regex:
-      /("?)([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|authorization)[A-Za-z0-9_-]*)("?\s*[:=]\s*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',;}\]]+))/gi,
+      /("?)([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|authorization|signature)[A-Za-z0-9_-]*)("?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')/gi,
     replacement: '$1$2$3[REDACTED]',
+  },
+  {
+    // Colon-separated unquoted header/config values (e.g. API_KEY: abc def)
+    regex:
+      /\b([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|signature)[A-Za-z0-9_-]*)\s*:\s*[^\r\n,;}\]]+/gi,
+    replacement: '$1: [REDACTED]',
+  },
+  {
+    // Equals-separated unquoted key=value (includes standalone code= / auth_code=)
+    regex:
+      /\b([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|session(?:id)?|auth[_-]?code|signature)[A-Za-z0-9_-]*|code)\s*=\s*[^\s"',;}\]]+/gi,
+    replacement: '$1=[REDACTED]',
   },
 ];
 
 /**
  * URL から userinfo（user:pass@）・クエリ文字列・フラグメントを除去して正規化する。
+ * 不正ポートやスキーム相対 URL（//user:pass@host/...）でもフォールバックで確実に除去する。
  */
 export const sanitizeUrl = (rawUrl) => {
   if (!rawUrl) return '';
+  const input = String(rawUrl);
+  const candidate = input.startsWith('//') ? `https:${input}` : input;
   try {
-    const u = new URL(String(rawUrl));
-    return `${u.protocol}//${u.host}${u.pathname}`;
+    const u = new URL(candidate);
+    const prefix = input.startsWith('//') ? '//' : `${u.protocol}//`;
+    return `${prefix}${u.host}${u.pathname}`;
   } catch {
-    return String(rawUrl).replace(/\?[^\s"'<>)\]]*/g, '').replace(/#[^\s"'<>)\]]*/g, '');
+    return input
+      .replace(/(\/\/)[^/@\s]+@/g, '$1')
+      .replace(/[?#][^\s"'<>]*/g, '');
   }
 };
 
 export const redactSecrets = (text, maxLength = 400) => {
   let out = String(text || '');
 
-  // First sanitize inline URLs (strips user:pass@, ?code=..., #frag)
+  // First sanitize inline URLs (strips user:pass@, ?code=..., #frag across all schemes & malformed ports)
   out = out.replace(INLINE_URL_REGEX, (match) => sanitizeUrl(match));
 
   for (const { regex, replacement } of SECRET_PATTERNS) {

@@ -41,7 +41,6 @@ const appendBounded = (current, chunk) => {
 const killChildTree = (child, signal) => {
   if (!child || !child.pid) return;
   try {
-    // Kill entire process group on POSIX so grandchild processes do not survive timeout.
     process.kill(-child.pid, signal);
   } catch {
     try {
@@ -90,7 +89,6 @@ export const defaultExecShellCommand = (cmd, { env, stdinText, timeoutMs }) =>
       }
     }, timeoutMs);
 
-    // Commands like notify-send or true may exit without reading stdin; ignore EPIPE.
     child.stdin.on('error', (err) => {
       if (err && err.code === 'EPIPE') return;
     });
@@ -106,6 +104,8 @@ export const defaultExecShellCommand = (cmd, { env, stdinText, timeoutMs }) =>
     });
     child.on('close', (code) => {
       if (timedOut) {
+        // Ensure any grandchild remaining in the process group is killed even if sh exited on SIGTERM.
+        killChildTree(child, 'SIGKILL');
         finish(new Error(`Notify command timed out after ${timeoutMs}ms`));
         return;
       }
@@ -124,10 +124,6 @@ export const defaultExecShellCommand = (cmd, { env, stdinText, timeoutMs }) =>
     }
   });
 
-/**
- * 外部通知コマンドへ環境変数と stdin JSON でペイロードを渡す。
- * DOM 由来の文字列をシェルコマンド文字列へ直接補間しないことでコマンドインジェクションを防ぐ。
- */
 export const createNotifier = ({
   notifyCmd = '',
   timeoutMs = 10000,
@@ -148,7 +144,6 @@ export const createNotifier = ({
       const fingerprint = String(payload?.fingerprint || '');
       const reason = redactSecrets(payload?.reason || '', 120);
 
-      // Do not consume dedup when notifyCmd is unset so dry-run audit logging and future sends stay accurate.
       if (!notifyCmd) {
         return { sent: false, reason: 'no-notify-cmd', dedupKey, title, body, url };
       }
@@ -183,7 +178,6 @@ export const createNotifier = ({
           timeoutMs,
         });
       } catch (err) {
-        // Roll back deduplication so failed notifications can retry on the next cycle.
         dedup.forget(dedupKey);
         throw err;
       }
