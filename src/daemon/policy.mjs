@@ -477,10 +477,12 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
 
 /**
  * 承認カードを Fail-Closed で分類する。
- * 1) notify-only / PAUSE / kind / code長を検証
- * 2) codeText にシェルメタ文字・クォート・難読化・改行/タブが含まれる場合は無条件で notify-only
- * 3) 破壊的コマンドおよび deny パターンを優先評価
- * 4) ^...$ で安全にアンカーされカナリア検査を通過した allowPatterns が codeText（なければ bodyText）に完全一致した場合のみ auto-allow
+ * 1) notify-only (--dry-run 含む) / PAUSE / kind を検証
+ * 2) 明示オプトイン (GEMINI_APPROVER_ALLOW_ALL=1|true) の場合は、以後の検査をバイパスして auto-allow (allow-all-opt-in)
+ * 3) code長を検証
+ * 4) codeText にシェルメタ文字・クォート・難読化・改行/タブが含まれる場合は無条件で notify-only
+ * 5) 破壊的コマンドおよび deny パターンを優先評価
+ * 6) ^...$ で安全にアンカーされカナリア検査を通過した allowPatterns が codeText（なければ bodyText）に完全一致した場合のみ auto-allow
  */
 export const classifyApprovalCard = (card, config, options = {}) => {
   const paused = Boolean(options.paused);

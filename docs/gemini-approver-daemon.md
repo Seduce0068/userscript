@@ -60,11 +60,11 @@ GEMINI_APPROVER_NOTIFY_CMD='notify-send "$GEMINI_NOTIFY_TITLE" "$GEMINI_NOTIFY_B
 ## 3. キルスイッチと自動承認の解禁条件
 
 - **キルスイッチ**：`touch ~/.local/state/gemini-approver-daemon/PAUSE` を置くと、実行中でもカード単位およびクリック直前（`settleMs` 待機後）に再確認され、即座に `notify-only` へ落ちます。`PAUSE` の権限エラー等（`ENOENT` 以外）も Fail-Closed で停止側（paused）として扱います。
-- **自動承認の有効化（ドライラン確認後）**：以下の 2 つを**両方**明示指定した場合のみ `auto-allow` が動きます（空の許可リスト・不正な `GEMINI_APPROVER_ALLOW_KINDS` はいずれも Fail-Closed で `notify-only` になります）。
+- **自動承認の有効化（ドライラン確認後）**：`GEMINI_APPROVER_MODE=auto-allow` に加え、安全な非空の `GEMINI_APPROVER_ALLOW_PATTERNS` **または** `GEMINI_APPROVER_ALLOW_ALL=1|true` のいずれかを明示指定した場合のみ `auto-allow` が動きます（`ALLOW_ALL` 未指定時の空の許可リスト・不正な `GEMINI_APPROVER_ALLOW_KINDS` はいずれも Fail-Closed で `notify-only` になります）。
   - `GEMINI_APPROVER_MODE=auto-allow`
   - `GEMINI_APPROVER_ALLOW_PATTERNS`（改行区切りまたは JSON 配列の正規表現。`systemd` の `EnvironmentFile` では 1 行 JSON 配列をシングルクォートで囲んで指定します。`^pc-cli status$` や `^(?:pc-cli status|git status)$` のように `^...$` でアンカーすることが**必須**で、未アンカー・トップレベル `|`・および `^.*$` / `^(.*)$` / `^(?:$|.*)$` 等のカナリア検査に一致する catch-all パターンは起動時・分類時に拒否されます）
   - `GEMINI_APPROVER_ALLOW_ALL`（既定 `false`。`1` または `true` を明示指定し、`GEMINI_APPROVER_MODE=auto-allow` のときのみ、`allowKinds` に一致する確認カードをコマンド内容にかかわらず自動押下します。`--dry-run`・`PAUSE` キルスイッチ・`allowKinds`・監査ログ記録は引き続き有効です。誤操作やプロンプトインジェクション時の危険コマンドもそのまま承認されるため、リスクを理解したうえで自己責任で有効化してください）
-- 危険コマンド（複数行コマンド・シェルメタ文字・ラッパー・引用符・順序不問の `rm -rf` / `env -u HOME rm -rf` / `rm "-rf"`、`chmod 666/777`、`sh -c`、`$(...)`、バッククォート、`sudo`、`curl|sh`、`wget|sh`、git グローバルオプション（`-C` / `-c` / `--git-dir` / `--no-pager` 等）経由を含む `git push --force`・`git reset --hard`・`git clean -f`・`git branch` の作成/削除/改名/コピー/upstream 変更・`git diff`/`log`/`show` の `--output`/`--ext-diff`/`--textconv`、送信・削除・公開・購入等）は許可リストより優先して `notify-only` に倒します。
+- **既定動作（`GEMINI_APPROVER_ALLOW_ALL` 未指定 / `false` 時）**では、危険コマンド（複数行コマンド・シェルメタ文字・ラッパー・引用符・順序不問の `rm -rf` / `env -u HOME rm -rf` / `rm "-rf"`、`chmod 666/777`、`sh -c`、`$(...)`、バッククォート、`sudo`、`curl|sh`、`wget|sh`、git グローバルオプション（`-C` / `-c` / `--git-dir` / `--no-pager` 等）経由を含む `git push --force`・`git reset --hard`・`git clean -f`・`git branch` の作成/削除/改名/コピー/upstream 変更・`git diff`/`log`/`show` の `--output`/`--ext-diff`/`--textconv`、送信・削除・公開・購入等）は許可リストより優先して `notify-only` に倒します。一方 `GEMINI_APPROVER_ALLOW_ALL=1|true` 有効時は、これらおよび `maxCodeLength` 検査もバイパスされ、`allowKinds` に一致する確認カードが無条件で自動承認されます。
 - **認証切れ時の動作**：Google ログイン画面へのリダイレクト等を検知すると、通知成功時のみ永続マーカー（`auth-lost.marker`）を記録して終了コード `2` で停止します。通知コマンドが失敗した場合は終了コード `1` を返し、`systemd` の再起動で再試行します。
 
 ## 4. `systemd --user` ユニットと環境ファイル雛形
