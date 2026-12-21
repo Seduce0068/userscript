@@ -129,9 +129,16 @@ export const selectSweepTargets = (threads, cursor = 0) => {
 
   const len = threads.length;
   const start = ((cursor % len) + len) % len;
-  const activeThreads = threads.filter((t) => t?.active);
+  const flaggedThreads = threads.filter((t) => t?.flagged);
+  const activeThreads = threads.filter((t) => t?.active && !t?.flagged);
   const targets = [];
   const seen = new Set();
+
+  for (const t of flaggedThreads) {
+    if (!t?.href || seen.has(t.href)) continue;
+    seen.add(t.href);
+    targets.push(t);
+  }
 
   for (const t of activeThreads) {
     if (!t?.href || seen.has(t.href)) continue;
@@ -153,18 +160,23 @@ export const selectSweepTargets = (threads, cursor = 0) => {
   return { targets, nextCursor };
 };
 
+export const SIDEBAR_FLAG_LIGATURES = ['flag', 'outlined_flag', 'flag_circle', 'priority_high'];
+export const SIDEBAR_PROGRESS_LIGATURES = ['progress_activity'];
 export const SIDEBAR_ACTIVE_LIGATURES = [
-  'progress_activity',
-  'flag',
-  'outlined_flag',
-  'flag_circle',
-  'priority_high',
+  ...SIDEBAR_FLAG_LIGATURES,
+  ...SIDEBAR_PROGRESS_LIGATURES,
 ];
 
-export const hasSidebarActiveIndicator = (anchor, ligatures = SIDEBAR_ACTIVE_LIGATURES) => {
-  if (!anchor || typeof anchor.querySelector !== 'function') return false;
-  const spinnerSelector =
-    '[role="progressbar"], .loading, .spinner, mat-spinner, svg.animate-spin';
+const SIDEBAR_SPINNER_SELECTOR =
+  '[role="progressbar"], .loading, .spinner, mat-spinner, svg.animate-spin';
+const SIDEBAR_ICON_SELECTOR = 'span[aria-hidden="true"], mat-icon';
+
+export const getSidebarIndicatorState = (anchor, options = {}) => {
+  const flagLigatures = options.flagLigatures || SIDEBAR_FLAG_LIGATURES;
+  const progressLigatures = options.progressLigatures || SIDEBAR_PROGRESS_LIGATURES;
+  if (!anchor || typeof anchor.querySelector !== 'function') {
+    return { flagged: false, active: false };
+  }
   const parent = anchor.parentElement;
   const scope =
     parent &&
@@ -173,24 +185,36 @@ export const hasSidebarActiveIndicator = (anchor, ligatures = SIDEBAR_ACTIVE_LIG
       ? parent
       : anchor;
 
-  if (scope.querySelector(spinnerSelector)) return true;
+  let active = Boolean(scope.querySelector(SIDEBAR_SPINNER_SELECTOR));
+  let flagged = false;
 
-  if (typeof scope.querySelectorAll !== 'function') return false;
-  const ligatureSet = new Set(ligatures);
-  const icons = Array.from(scope.querySelectorAll('span, mat-icon'));
-  for (const el of icons) {
-    if (ligatureSet.has((el.textContent || '').trim())) return true;
+  if (typeof scope.querySelectorAll === 'function') {
+    const flagSet = new Set(flagLigatures);
+    const progressSet = new Set(progressLigatures);
+    const icons = Array.from(scope.querySelectorAll(SIDEBAR_ICON_SELECTOR));
+    for (const el of icons) {
+      const token = (el.textContent || '').trim();
+      if (flagSet.has(token)) {
+        flagged = true;
+      } else if (progressSet.has(token)) {
+        active = true;
+      }
+    }
   }
-  return false;
+  return { flagged, active };
+};
+
+export const hasSidebarActiveIndicator = (anchor) => {
+  const state = getSidebarIndicatorState(anchor);
+  return state.flagged || state.active;
 };
 
 const collectSidebarThreads = async (page, limit) => {
   try {
     return await page.evaluate(
-      ({ maxItems, ligatures }) => {
-        const spinnerSelector =
-          '[role="progressbar"], .loading, .spinner, mat-spinner, svg.animate-spin';
-        const ligatureSet = new Set(ligatures);
+      ({ maxItems, flagLigatures, progressLigatures, spinnerSelector, iconSelector }) => {
+        const flagSet = new Set(flagLigatures);
+        const progressSet = new Set(progressLigatures);
         const anchors = Array.from(document.querySelectorAll('a[href^="/app/"]'));
         const seen = new Set();
         const threads = [];
@@ -203,20 +227,33 @@ const collectSidebarThreads = async (page, limit) => {
           const scope =
             parent && parent.querySelectorAll('a[href^="/app/"]').length === 1 ? parent : a;
           let active = Boolean(scope.querySelector(spinnerSelector));
-          if (!active) {
-            const icons = Array.from(scope.querySelectorAll('span, mat-icon'));
-            active = icons.some((el) => ligatureSet.has((el.textContent || '').trim()));
+          let flagged = false;
+          const icons = Array.from(scope.querySelectorAll(iconSelector));
+          for (const el of icons) {
+            const token = (el.textContent || '').trim();
+            if (flagSet.has(token)) {
+              flagged = true;
+            } else if (progressSet.has(token)) {
+              active = true;
+            }
           }
           threads.push({
             href,
             title: text.slice(0, 120),
+            flagged,
             active,
           });
           if (threads.length >= maxItems) break;
         }
         return threads;
       },
-      { maxItems: limit, ligatures: SIDEBAR_ACTIVE_LIGATURES }
+      {
+        maxItems: limit,
+        flagLigatures: SIDEBAR_FLAG_LIGATURES,
+        progressLigatures: SIDEBAR_PROGRESS_LIGATURES,
+        spinnerSelector: SIDEBAR_SPINNER_SELECTOR,
+        iconSelector: SIDEBAR_ICON_SELECTOR,
+      }
     );
   } catch {
     return [];

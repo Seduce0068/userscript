@@ -18,6 +18,7 @@ import {
   isAuthenticatedGeminiPage,
   isPauseActive,
   processCurrentPage,
+  getSidebarIndicatorState,
   hasSidebarActiveIndicator,
   selectSweepTargets,
 } from '../src/daemon/gemini-approver-daemon.mjs';
@@ -74,6 +75,7 @@ class MockElement {
         if (part === 'pre') return this.tagName === 'PRE';
         if (part === 'code') return this.tagName === 'CODE';
         if (part === 'span') return this.tagName === 'SPAN';
+        if (part === 'span[aria-hidden="true"]') return this.tagName === 'SPAN' && this.getAttribute('aria-hidden') === 'true';
         if (part === 'mat-icon') return this.tagName === 'MAT-ICON';
         if (part === 'a[href^="/app/"]') return this.tagName === 'A' && (this.getAttribute('href') || '').startsWith('/app/');
         const attrMatch = /^\[([a-zA-Z0-9_-]+)="([^"]+)"\]$/.exec(part);
@@ -906,6 +908,53 @@ const check = (cond, msg) => {
   a5.appendChild(new MockElement('span', 'chat_bubble'));
   idleRow.appendChild(a5);
   check(hasSidebarActiveIndicator(a5) === false, 'Idle thread without progress_activity/flag returns false');
+}
+
+// 14. Flag > progress_activity priority ordering and aria-hidden restriction
+{
+  // Real Gemini flag DOM: <div aria-hidden="true" data-base-ui-tooltip-trigger=""><span aria-hidden="true">flag</span></div>
+  const flagRow = new MockElement('div');
+  const af = new MockElement('a', 'Needs approval', { href: '/app/flagged' });
+  const flagWrap = new MockElement('div', '', { 'aria-hidden': 'true', 'data-base-ui-tooltip-trigger': '' });
+  flagWrap.appendChild(new MockElement('span', 'flag', { 'aria-hidden': 'true' }));
+  flagRow.appendChild(af);
+  flagRow.appendChild(flagWrap);
+  const flagState = getSidebarIndicatorState(af);
+  check(flagState.flagged === true && flagState.active === false, 'Detects real Gemini flag DOM as flagged (not active spinner)');
+
+  // Real Gemini progress_activity DOM
+  const progRow = new MockElement('div');
+  const ap = new MockElement('a', 'Running', { href: '/app/running' });
+  const progWrap = new MockElement('span', '', { 'aria-hidden': 'true' });
+  progWrap.appendChild(new MockElement('span', 'progress_activity', { 'aria-hidden': 'true' }));
+  progRow.appendChild(ap);
+  progRow.appendChild(progWrap);
+  const progState = getSidebarIndicatorState(ap);
+  check(progState.flagged === false && progState.active === true, 'Detects real Gemini progress_activity DOM as active (not flagged)');
+
+  // Title text equal to "flag" without aria-hidden must NOT false-positive
+  const titleRow = new MockElement('div');
+  const at = new MockElement('a', '', { href: '/app/title-flag' });
+  at.appendChild(new MockElement('span', 'flag'));
+  titleRow.appendChild(at);
+  const titleState = getSidebarIndicatorState(at);
+  check(titleState.flagged === false && titleState.active === false, 'Plain span titled "flag" without aria-hidden does not false-positive');
+
+  // selectSweepTargets orders flagged BEFORE active BEFORE round-robin
+  const mixed = [
+    { href: '/app/idle-1', flagged: false, active: false },
+    { href: '/app/running-1', flagged: false, active: true },
+    { href: '/app/flagged-1', flagged: true, active: false },
+    { href: '/app/idle-2', flagged: false, active: false },
+  ];
+  const sel = selectSweepTargets(mixed, 0);
+  check(
+    sel.targets.length === 3 &&
+      sel.targets[0].href === '/app/flagged-1' &&
+      sel.targets[1].href === '/app/running-1' &&
+      sel.targets[2].href === '/app/idle-1',
+    'selectSweepTargets orders flagged before active before round-robin'
+  );
 }
 
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);
