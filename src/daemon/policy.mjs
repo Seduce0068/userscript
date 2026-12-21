@@ -470,6 +470,7 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
     allowKinds,
     allowPatterns,
     denyPatterns,
+    allowAll: env.GEMINI_APPROVER_ALLOW_ALL === '1' || env.GEMINI_APPROVER_ALLOW_ALL === 'true',
     debug: env.GEMINI_APPROVER_DEBUG === '1' || env.GEMINI_APPROVER_DEBUG === 'true',
   };
 };
@@ -497,6 +498,12 @@ export const classifyApprovalCard = (card, config, options = {}) => {
 
   if (!Array.isArray(config.allowKinds) || !config.allowKinds.includes(card?.kind)) {
     return { action: 'notify-only', reason: 'kind-not-allowed' };
+  }
+
+  // Explicit opt-in: approve all matching task/mcp cards regardless of command contents
+  // (still gated by mode=auto-allow, --dry-run, PAUSE kill switch, and allowKinds).
+  if (config.allowAll === true) {
+    return { action: 'auto-allow', reason: 'allow-all-opt-in' };
   }
 
   if (codeText.length > (config.maxCodeLength ?? DEFAULT_MAX_CODE_LENGTH)) {
