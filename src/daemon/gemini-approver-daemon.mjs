@@ -153,29 +153,71 @@ export const selectSweepTargets = (threads, cursor = 0) => {
   return { targets, nextCursor };
 };
 
+export const SIDEBAR_ACTIVE_LIGATURES = [
+  'progress_activity',
+  'flag',
+  'outlined_flag',
+  'flag_circle',
+  'priority_high',
+];
+
+export const hasSidebarActiveIndicator = (anchor, ligatures = SIDEBAR_ACTIVE_LIGATURES) => {
+  if (!anchor || typeof anchor.querySelector !== 'function') return false;
+  const spinnerSelector =
+    '[role="progressbar"], .loading, .spinner, mat-spinner, svg.animate-spin';
+  const parent = anchor.parentElement;
+  const scope =
+    parent &&
+    typeof parent.querySelectorAll === 'function' &&
+    parent.querySelectorAll('a[href^="/app/"]').length === 1
+      ? parent
+      : anchor;
+
+  if (scope.querySelector(spinnerSelector)) return true;
+
+  if (typeof scope.querySelectorAll !== 'function') return false;
+  const ligatureSet = new Set(ligatures);
+  const icons = Array.from(scope.querySelectorAll('span, mat-icon'));
+  for (const el of icons) {
+    if (ligatureSet.has((el.textContent || '').trim())) return true;
+  }
+  return false;
+};
+
 const collectSidebarThreads = async (page, limit) => {
   try {
-    return await page.evaluate((maxItems) => {
-      const anchors = Array.from(document.querySelectorAll('a[href^="/app/"]'));
-      const seen = new Set();
-      const threads = [];
-      for (const a of anchors) {
-        const href = a.getAttribute('href') || '';
-        if (!href || href === '/app' || href === '/app/' || seen.has(href)) continue;
-        seen.add(href);
-        const text = (a.textContent || '').replace(/\s+/g, ' ').trim();
-        const hasSpinner = Boolean(
-          a.querySelector('[role="progressbar"], .loading, .spinner, mat-spinner, svg.animate-spin')
-        );
-        threads.push({
-          href,
-          title: text.slice(0, 120),
-          active: hasSpinner,
-        });
-        if (threads.length >= maxItems) break;
-      }
-      return threads;
-    }, limit);
+    return await page.evaluate(
+      ({ maxItems, ligatures }) => {
+        const spinnerSelector =
+          '[role="progressbar"], .loading, .spinner, mat-spinner, svg.animate-spin';
+        const ligatureSet = new Set(ligatures);
+        const anchors = Array.from(document.querySelectorAll('a[href^="/app/"]'));
+        const seen = new Set();
+        const threads = [];
+        for (const a of anchors) {
+          const href = a.getAttribute('href') || '';
+          if (!href || href === '/app' || href === '/app/' || seen.has(href)) continue;
+          seen.add(href);
+          const text = (a.textContent || '').replace(/\s+/g, ' ').trim();
+          const parent = a.parentElement;
+          const scope =
+            parent && parent.querySelectorAll('a[href^="/app/"]').length === 1 ? parent : a;
+          let active = Boolean(scope.querySelector(spinnerSelector));
+          if (!active) {
+            const icons = Array.from(scope.querySelectorAll('span, mat-icon'));
+            active = icons.some((el) => ligatureSet.has((el.textContent || '').trim()));
+          }
+          threads.push({
+            href,
+            title: text.slice(0, 120),
+            active,
+          });
+          if (threads.length >= maxItems) break;
+        }
+        return threads;
+      },
+      { maxItems: limit, ligatures: SIDEBAR_ACTIVE_LIGATURES }
+    );
   } catch {
     return [];
   }
