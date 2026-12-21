@@ -1010,4 +1010,53 @@ const check = (cond, msg) => {
   check(abortedRes.found === false && abortedRes.aborted === true, 'waitForConfirmationCard respects abort signal');
 }
 
+// 16. handledClicks TTL cooldown allows re-clicking recurring identical cards
+{
+  const clicks = new Map();
+  let callCount = 0;
+  const fakeCard = {
+    kind: 'task',
+    bodyText: 'この操作を続行してもよろしいですか？',
+    codeText: 'python3 - << \'EOF\'\nprint(1)\nEOF',
+    fingerprint: 'task-same-fp',
+  };
+  const fakePage = {
+    url: () => 'https://gemini.google.com/app/d1de8c7691b49525',
+    title: async () => 'Test Thread',
+    evaluate: async () => '',
+    isClosed: () => false,
+  };
+  const cfg = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_MODE: 'auto-allow',
+      GEMINI_APPROVER_ALLOW_ALL: '1',
+      GEMINI_APPROVER_AUDIT_LOG: '/tmp/nonexistent-audit-ttl-test/audit.jsonl',
+    },
+    []
+  );
+  // Pre-seed expired entry in Map -> should click again
+  const key = `${fakePage.url()}|${fakeCard.fingerprint}`;
+  clicks.set(key, Date.now() - 1000);
+  const res = await processCurrentPage(
+    fakePage,
+    { ...cfg, auditLogPath: '/tmp/nonexistent-audit-ttl-test/audit.jsonl', settleMs: 10 },
+    { notify: async () => ({ sent: true, reason: 'ok' }) },
+    clicks,
+    {
+      scanCards: async () => [fakeCard],
+      clickCard: async () => {
+        callCount += 1;
+        return { clicked: true, reason: 'clicked' };
+      },
+      checkPaused: async () => false,
+    }
+  );
+  // Clean up test audit dir if created
+  await rm('/tmp/nonexistent-audit-ttl-test', { recursive: true, force: true });
+  check(
+    res.cardCount === 1 && callCount === 1 && clicks.get(key) > Date.now(),
+    'Expired handledClicks TTL entry allows re-clicking recurring identical card and refreshes cooldown'
+  );
+}
+
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);
