@@ -425,13 +425,15 @@ const check = (cond, msg) => {
   const cfg = parseDaemonConfig(
     {
       GEMINI_APPROVER_POLL_INTERVAL_MS: '100',
-      GEMINI_APPROVER_SWEEP_LIMIT: '99',
+      GEMINI_APPROVER_SWEEP_LIMIT: '50',
       GEMINI_APPROVER_ALLOW_PATTERNS: '# comment\n^pc-cli status$\n\n^git status$\n',
     },
     []
   );
   check(cfg.pollIntervalMs === 3000, 'Poll interval is clamped to minimum 3000ms');
-  check(cfg.sweepLimit === 10, 'Sweep limit is clamped to maximum 10');
+  check(cfg.sweepLimit === 50, 'Sweep limit 50 is accepted without clamping to 10');
+  const clampedCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_LIMIT: '500' }, []);
+  check(clampedCfg.sweepLimit === 100, 'Sweep limit is clamped to maximum 100');
   check(cfg.allowPatterns.length === 2, 'Newline pattern parser skips comments and blank lines');
   check(parsePatternList('').length === 0, 'Empty pattern string returns empty array');
 }
