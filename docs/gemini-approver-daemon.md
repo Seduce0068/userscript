@@ -63,6 +63,7 @@ GEMINI_APPROVER_NOTIFY_CMD='notify-send "$GEMINI_NOTIFY_TITLE" "$GEMINI_NOTIFY_B
 - **自動承認の有効化（ドライラン確認後）**：以下の 2 つを**両方**明示指定した場合のみ `auto-allow` が動きます（空の許可リスト・不正な `GEMINI_APPROVER_ALLOW_KINDS` はいずれも Fail-Closed で `notify-only` になります）。
   - `GEMINI_APPROVER_MODE=auto-allow`
   - `GEMINI_APPROVER_ALLOW_PATTERNS`（改行区切りまたは JSON 配列の正規表現。`systemd` の `EnvironmentFile` では 1 行 JSON 配列をシングルクォートで囲んで指定します。`^pc-cli status$` や `^(?:pc-cli status|git status)$` のように `^...$` でアンカーすることが**必須**で、未アンカー・トップレベル `|`・および `^.*$` / `^(.*)$` / `^(?:$|.*)$` 等のカナリア検査に一致する catch-all パターンは起動時・分類時に拒否されます）
+  - `GEMINI_APPROVER_ALLOW_COMPOUND_WORKFLOW`（既定 `false`。`1` または `true` を明示指定した場合のみ、破壊的コマンド検査・ハード拒否パターン・`GEMINI_APPROVER_DENY_PATTERNS` を通過した複合ワークフローコマンド（`git` / `gh` / `pc-cli` / `npm run` / `echo` の `&&` 連結、JSON 引数、`gh --body "$(cat <<'EOF'...)"`、安全な `python3 - << 'EOF'` 等）を自動承認対象にします。`sudo`・`rm -rf`・`git push --force`・`os.system`・任意の `$(...)` / バッククォート等は引き続き `notify-only` で拒否されます）
 - 危険コマンド（複数行コマンド・シェルメタ文字・ラッパー・引用符・順序不問の `rm -rf` / `env -u HOME rm -rf` / `rm "-rf"`、`chmod 666/777`、`sh -c`、`$(...)`、バッククォート、`sudo`、`curl|sh`、`wget|sh`、git グローバルオプション（`-C` / `-c` / `--git-dir` / `--no-pager` 等）経由を含む `git push --force`・`git reset --hard`・`git clean -f`・`git branch` の作成/削除/改名/コピー/upstream 変更・`git diff`/`log`/`show` の `--output`/`--ext-diff`/`--textconv`、送信・削除・公開・購入等）は許可リストより優先して `notify-only` に倒します。
 - **認証切れ時の動作**：Google ログイン画面へのリダイレクト等を検知すると、通知成功時のみ永続マーカー（`auth-lost.marker`）を記録して終了コード `2` で停止します。通知コマンドが失敗した場合は終了コード `1` を返し、`systemd` の再起動で再試行します。
 

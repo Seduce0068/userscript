@@ -26,6 +26,107 @@ export const DEFAULT_DENY_PATTERNS = [
  */
 const SHELL_METACHAR_REGEX = /[;&|`$(){}<>\\!'"\r\n\t\v\f]/;
 
+export const HARD_WORKFLOW_DENY_PATTERNS = [
+  /\bsudo\b/i,
+  /\bmkfs(?:\.[a-z0-9]+)?\b/i,
+  /\bdd\s+(?:if|of)=/i,
+  /\b(?:curl|wget)\b/i,
+  /\beval\b/i,
+  /\bdrop\s+table\b/i,
+  /\b(?:send\s+(?:an?\s+)?email|purchase|payment|transfer)\b/i,
+  /(購入|決済|支払い|送金|パスワード|認証情報)/,
+];
+
+const DANGEROUS_PYTHON_REGEX =
+  /\b(?:os\.system|os\.popen|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|eval|exec|__import__|ctypes)\s*\(|shell\s*=\s*True/i;
+
+const WORKFLOW_COMMAND_HEAD_REGEX =
+  /^(?:echo\s+|(?:~|\$HOME|\/home\/[A-Za-z0-9_.-]+)\/\.cargo\/bin\/pc-cli\s+(?:call|status|tools|ls|read|git-status|git-diff|phone-status)\b|pc-cli\s+(?:call|status|tools|ls|read|git-status|git-diff|phone-status)\b|git\s+(?:-[Cc]\s+\S+\s+|-[A-Za-z-]+\s+)*(?:status|diff|log|branch|rev-parse|add|commit|push|fetch|checkout|pull|show|switch)\b|gh\s+(?:pr\s+(?:view|list|checks|status|diff|comment|review|create|edit|merge|ready)|issue\s+(?:view|list|comment|create|edit|close)|run\s+(?:view|list|watch|rerun)|workflow\s+(?:run|list|view))\b|npm\s+run\s+(?:build|typecheck|build:check|test:check|test|lint)\b)/i;
+
+const PYTHON_HEREDOC_HEAD_REGEX = /^python3\s+-\s*<<\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?$/i;
+
+/**
+ * 明示オプトイン (GEMINI_APPROVER_ALLOW_COMPOUND_WORKFLOW=1) 時のみ有効な
+ * ワークフロー向け複合コマンド判定。
+ * - 先頭が許可ワークフロー種別 (git/gh/pc-cli/npm run/echo/python3 heredoc) であること
+ * - 破壊的シェルコマンド・ハード拒否パターンに一致しないこと
+ * - python3 heredoc の場合は危険な OS/shell 実行プリミティブを含まないこと
+ * - 単なる && 連結の場合は各セグメントが許可ワークフロー種別であること
+ */
+const matchCompoundWorkflow = (codeText, extraDenyPatterns = []) => {
+  const trimmed = String(codeText || '').trim();
+  if (!trimmed) return { matched: false, reason: 'empty-code' };
+
+  const lines = trimmed.split(/\r?\n/);
+  const firstLine = lines[0].trim();
+
+  // Check python3 heredoc first
+  const heredocMatch = PYTHON_HEREDOC_HEAD_REGEX.exec(firstLine);
+  if (heredocMatch) {
+    const marker = heredocMatch[1];
+    const bodyLines = lines.slice(1);
+    const closingIdx = bodyLines.findIndex((line) => line.trim() === marker);
+    const body = closingIdx >= 0 ? bodyLines.slice(0, closingIdx).join('\n') : bodyLines.join('\n');
+    if (DANGEROUS_PYTHON_REGEX.test(body)) {
+      return { matched: false, reason: 'dangerous-python-call' };
+    }
+    for (const pattern of extraDenyPatterns) {
+      if (pattern.test(trimmed)) {
+        return { matched: false, reason: 'matched-extra-deny-pattern', matchedPattern: pattern.source };
+      }
+    }
+    return { matched: true, matchedPattern: 'workflow:python3-heredoc' };
+  }
+
+  // Reject bare $(...) substitution outside gh --body "$(cat <<'EOF'...)" or pc-cli call ... "$(cat /tmp/...json)"
+  const strippedSafeSub = trimmed
+    .replace(/--body\s+"\$\(cat\s+<<['"]?[A-Za-z_][A-Za-z0-9_]*['"]?[\s\S]*?\)"/gi, '--body ""')
+    .replace(/"\$\(cat\s+\/tmp\/[A-Za-z0-9_.-]+\.json\)"/gi, '""');
+  if (/\$\([^)]*\)/.test(strippedSafeSub) || /`[^`]+`/.test(strippedSafeSub)) {
+    return { matched: false, reason: 'unsafe-command-substitution' };
+  }
+
+  for (const pattern of extraDenyPatterns) {
+    if (pattern.test(trimmed)) {
+      return { matched: false, reason: 'matched-extra-deny-pattern', matchedPattern: pattern.source };
+    }
+  }
+
+  // Split top-level command lines (ignore JSON/heredoc body lines after first command)
+  const segments = strippedSafeSub
+    .split(/\s*&&\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (segments.length === 0) return { matched: false, reason: 'empty-code' };
+
+  // Strip leading echo "..." header lines and verify each real command segment
+  let sawRealWorkflowCmd = false;
+  for (const seg of segments) {
+    // Handle multi-line snippet where `echo "..."` is followed on the next line by a real command
+    const segLines = seg.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const firstSegLine = segLines[0] || '';
+    if (!WORKFLOW_COMMAND_HEAD_REGEX.test(firstSegLine)) {
+      return { matched: false, reason: 'workflow-segment-not-allowed' };
+    }
+    if (/^echo\s+/i.test(firstSegLine)) {
+      // Check if the next line in the same segment starts a real command (e.g. echo "..."\npc-cli call ...)
+      const nextCmdLine = segLines.slice(1).find((l) => WORKFLOW_COMMAND_HEAD_REGEX.test(l) && !/^echo\s+/i.test(l));
+      if (nextCmdLine) {
+        sawRealWorkflowCmd = true;
+      }
+    } else {
+      sawRealWorkflowCmd = true;
+    }
+  }
+
+  if (!sawRealWorkflowCmd) {
+    return { matched: false, reason: 'no-workflow-command' };
+  }
+
+  return { matched: true, matchedPattern: 'workflow:compound-command' };
+};
+
 /**
  * 許可リストを事実上無効化する catch-all パターン（^(.*)$, ^(.+)$, ^(?:$|.*)$, ^.*?$, ^.{0,}$, ^[^]*$, ^[\d\D]*$ 等）を
  * 構造検査 + カナリアプローブで検出する。
@@ -470,6 +571,10 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
     allowKinds,
     allowPatterns,
     denyPatterns,
+    extraDenyPatterns,
+    allowCompoundWorkflow:
+      env.GEMINI_APPROVER_ALLOW_COMPOUND_WORKFLOW === '1' ||
+      env.GEMINI_APPROVER_ALLOW_COMPOUND_WORKFLOW === 'true',
     debug: env.GEMINI_APPROVER_DEBUG === '1' || env.GEMINI_APPROVER_DEBUG === 'true',
   };
 };
@@ -504,10 +609,46 @@ export const classifyApprovalCard = (card, config, options = {}) => {
   }
 
   if (codeText && SHELL_METACHAR_REGEX.test(codeText)) {
+    if (!config.allowCompoundWorkflow) {
+      return {
+        action: 'notify-only',
+        reason: 'matched-deny-pattern',
+        matchedPattern: 'shell-metachar-disallowed',
+      };
+    }
+
+    const destructiveCompound = detectDestructiveShellCommand(combined);
+    if (destructiveCompound.matched) {
+      return {
+        action: 'notify-only',
+        reason: 'matched-deny-pattern',
+        matchedPattern: destructiveCompound.pattern,
+      };
+    }
+
+    for (const pattern of HARD_WORKFLOW_DENY_PATTERNS) {
+      if (pattern.test(combined)) {
+        return {
+          action: 'notify-only',
+          reason: 'matched-deny-pattern',
+          matchedPattern: pattern.source,
+        };
+      }
+    }
+
+    const workflowMatch = matchCompoundWorkflow(codeText, config.extraDenyPatterns || []);
+    if (workflowMatch.matched) {
+      return {
+        action: 'auto-allow',
+        reason: 'matched-compound-workflow',
+        matchedPattern: workflowMatch.matchedPattern,
+      };
+    }
+
     return {
       action: 'notify-only',
       reason: 'matched-deny-pattern',
-      matchedPattern: 'shell-metachar-disallowed',
+      matchedPattern: workflowMatch.matchedPattern || workflowMatch.reason || 'shell-metachar-disallowed',
     };
   }
 
