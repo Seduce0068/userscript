@@ -117,6 +117,42 @@ const safeNotify = async (notifier, auditLogPath, payload) => {
   }
 };
 
+/**
+ * 巡回対象スレッドを決定する。
+ * active 判定（スピナー等）が一部スレッドに張り付いても他スレッドが餓死しないよう、
+ * active スレッドを優先しつつ毎周期必ずラウンドロビンで非 active スレッドを 1 件混ぜる。
+ */
+export const selectSweepTargets = (threads, cursor = 0) => {
+  if (!Array.isArray(threads) || threads.length === 0) {
+    return { targets: [], nextCursor: 0 };
+  }
+
+  const len = threads.length;
+  const start = ((cursor % len) + len) % len;
+  const activeThreads = threads.filter((t) => t?.active);
+  const targets = [];
+  const seen = new Set();
+
+  for (const t of activeThreads) {
+    if (!t?.href || seen.has(t.href)) continue;
+    seen.add(t.href);
+    targets.push(t);
+  }
+
+  let nextCursor = (start + 1) % len;
+  for (let offset = 0; offset < len; offset += 1) {
+    const idx = (start + offset) % len;
+    const candidate = threads[idx];
+    if (!candidate?.href || seen.has(candidate.href)) continue;
+    seen.add(candidate.href);
+    targets.push(candidate);
+    nextCursor = (idx + 1) % len;
+    break;
+  }
+
+  return { targets, nextCursor };
+};
+
 const collectSidebarThreads = async (page, limit) => {
   try {
     return await page.evaluate((maxItems) => {
@@ -469,13 +505,13 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       }
 
       const threads = await collectSidebarThreads(page, config.sweepLimit);
-      const activeThreads = threads.filter((t) => t.active);
-      const targets =
-        activeThreads.length > 0
-          ? activeThreads
-          : threads.length > 0
-            ? [threads[sweepCursor++ % threads.length]]
-            : [];
+      const { targets, nextCursor } = selectSweepTargets(threads, sweepCursor);
+      sweepCursor = nextCursor;
+      if (config.debug) {
+        console.info(
+          `[gemini-approver-daemon] Sweep threads=${threads.length} active=${threads.filter((t) => t.active).length} targets=${JSON.stringify(targets.map((t) => ({ href: t.href, active: Boolean(t.active) })))}`
+        );
+      }
 
       for (const target of targets) {
         if (stopController.signal.aborted) break;

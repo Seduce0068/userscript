@@ -18,6 +18,7 @@ import {
   isAuthenticatedGeminiPage,
   isPauseActive,
   processCurrentPage,
+  selectSweepTargets,
 } from '../src/daemon/gemini-approver-daemon.mjs';
 import {
   createNotifier,
@@ -744,6 +745,56 @@ const check = (cond, msg) => {
   check(
     typeof sandbox.__geminiApprovalCore?.scanConfirmationCards === 'function',
     'esbuild-generated browser init script exposes globalThis.__geminiApprovalCore.scanConfirmationCards'
+  );
+}
+
+// 10. selectSweepTargets prevents starvation when a thread stays permanently active
+{
+  check(selectSweepTargets([], 0).targets.length === 0, 'selectSweepTargets handles empty list');
+
+  const stickyActive = [
+    { href: '/app/b2d1b442fa7999fa', active: true },
+    { href: '/app/thread-b', active: false },
+    { href: '/app/thread-c', active: false },
+  ];
+  const r1 = selectSweepTargets(stickyActive, 0);
+  const r2 = selectSweepTargets(stickyActive, r1.nextCursor);
+  const r3 = selectSweepTargets(stickyActive, r2.nextCursor);
+  check(
+    r1.targets.length === 2 &&
+      r1.targets[0].href === '/app/b2d1b442fa7999fa' &&
+      r1.targets[1].href === '/app/thread-b',
+    'Cycle 1 includes sticky active thread plus first non-active thread'
+  );
+  check(
+    r2.targets.length === 2 &&
+      r2.targets[0].href === '/app/b2d1b442fa7999fa' &&
+      r2.targets[1].href === '/app/thread-c',
+    'Cycle 2 advances round-robin to next non-active thread despite sticky active'
+  );
+  check(
+    r3.targets.length === 2 && r3.targets[1].href === '/app/thread-b',
+    'Cycle 3 wraps round-robin back to thread-b'
+  );
+
+  const allActive = [
+    { href: '/app/a', active: true },
+    { href: '/app/b', active: true },
+    { href: '/app/a', active: true },
+  ];
+  const rAll = selectSweepTargets(allActive, 0);
+  check(rAll.targets.length === 2, 'All-active list is deduplicated');
+
+  const noneActive = [
+    { href: '/app/a', active: false },
+    { href: '/app/b', active: false },
+  ];
+  const rn1 = selectSweepTargets(noneActive, 0);
+  const rn2 = selectSweepTargets(noneActive, rn1.nextCursor);
+  check(
+    rn1.targets.length === 1 && rn1.targets[0].href === '/app/a' &&
+      rn2.targets.length === 1 && rn2.targets[0].href === '/app/b',
+    'Non-active threads round-robin one per cycle'
   );
 }
 
