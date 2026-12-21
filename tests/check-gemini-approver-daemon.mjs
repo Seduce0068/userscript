@@ -18,6 +18,7 @@ import {
   isAuthenticatedGeminiPage,
   isPauseActive,
   processCurrentPage,
+  hasSidebarActiveIndicator,
   selectSweepTargets,
 } from '../src/daemon/gemini-approver-daemon.mjs';
 import {
@@ -72,6 +73,9 @@ class MockElement {
         if (part === 'dialog') return this.tagName === 'DIALOG';
         if (part === 'pre') return this.tagName === 'PRE';
         if (part === 'code') return this.tagName === 'CODE';
+        if (part === 'span') return this.tagName === 'SPAN';
+        if (part === 'mat-icon') return this.tagName === 'MAT-ICON';
+        if (part === 'a[href^="/app/"]') return this.tagName === 'A' && (this.getAttribute('href') || '').startsWith('/app/');
         const attrMatch = /^\[([a-zA-Z0-9_-]+)="([^"]+)"\]$/.exec(part);
         if (attrMatch) return this.getAttribute(attrMatch[1]) === attrMatch[2];
         return false;
@@ -85,6 +89,10 @@ class MockElement {
       cur = cur.parentElement;
     }
     return null;
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
   }
 
   querySelectorAll(selector) {
@@ -863,6 +871,41 @@ const check = (cond, msg) => {
       `allowAll auto-approves task card: ${sample.slice(0, 40)}`
     );
   }
+}
+
+// 13. Sidebar Material Symbols ligature detection (progress_activity / flag)
+{
+  // Real Gemini DOM: <span aria-hidden="true"><span>progress_activity</span></span> inside row
+  const singleRow = new MockElement('div');
+  const a1 = new MockElement('a', 'Thread A', { href: '/app/thread-a' });
+  const outer = new MockElement('span', '', { 'aria-hidden': 'true' });
+  const inner = new MockElement('span', 'progress_activity', { 'aria-hidden': 'true' });
+  outer.appendChild(inner);
+  singleRow.appendChild(a1);
+  singleRow.appendChild(outer);
+  check(hasSidebarActiveIndicator(a1) === true, 'Detects progress_activity ligature on sibling span within single-thread row');
+
+  // Flag ligature inside anchor
+  const a2 = new MockElement('a', 'Thread B', { href: '/app/thread-b' });
+  a2.appendChild(new MockElement('span', 'flag', { 'aria-hidden': 'true' }));
+  check(hasSidebarActiveIndicator(a2) === true, 'Detects flag ligature inside anchor');
+
+  // Shared container with multiple threads must NOT bleed active state across threads
+  const sharedList = new MockElement('div');
+  const a3 = new MockElement('a', 'Thread C', { href: '/app/thread-c' });
+  const a4 = new MockElement('a', 'Thread D', { href: '/app/thread-d' });
+  a4.appendChild(new MockElement('span', 'progress_activity', { 'aria-hidden': 'true' }));
+  sharedList.appendChild(a3);
+  sharedList.appendChild(a4);
+  check(hasSidebarActiveIndicator(a3) === false, 'Does not bleed progress_activity from sibling thread in multi-anchor parent');
+  check(hasSidebarActiveIndicator(a4) === true, 'Still detects progress_activity inside the active thread anchor itself');
+
+  // Normal idle thread
+  const idleRow = new MockElement('div');
+  const a5 = new MockElement('a', 'Idle Thread', { href: '/app/idle' });
+  a5.appendChild(new MockElement('span', 'chat_bubble'));
+  idleRow.appendChild(a5);
+  check(hasSidebarActiveIndicator(a5) === false, 'Idle thread without progress_activity/flag returns false');
 }
 
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);
