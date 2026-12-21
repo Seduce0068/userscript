@@ -26,96 +26,265 @@ export const DEFAULT_DENY_PATTERNS = [
  */
 const SHELL_METACHAR_REGEX = /[;&|`$(){}<>\\!'"\r\n\t\v\f]/;
 
-export const HARD_WORKFLOW_DENY_PATTERNS = [
-  /\bsudo\b/i,
-  /\bmkfs(?:\.[a-z0-9]+)?\b/i,
-  /\bdd\s+(?:if|of)=/i,
-  /\b(?:curl|wget)\b/i,
-  /\beval\b/i,
-  /\bdrop\s+table\b/i,
-  /\b(?:send\s+(?:an?\s+)?email|purchase|payment|transfer)\b/i,
-  /(購入|決済|支払い|送金|パスワード|認証情報)/,
-];
+const SAFE_PC_CLI_PREFIX_REGEX =
+  /^(?:(?:~|\$HOME|\/home\/[A-Za-z0-9_.-]+)\/\.cargo\/bin\/)?pc-cli$/;
+const SAFE_PC_CLI_SUBCMDS = new Set([
+  'call',
+  'status',
+  'tools',
+  'ls',
+  'read',
+  'git-status',
+  'git-diff',
+  'phone-status',
+]);
+const SAFE_GIT_SUBCMDS = new Set([
+  'status',
+  'diff',
+  'log',
+  'branch',
+  'rev-parse',
+  'add',
+  'commit',
+  'push',
+  'fetch',
+  'show',
+  'pull',
+]);
+const SAFE_GIT_CONFIG_ALLOW_REGEX = /^user\.(?:name|email)=/i;
+const SAFE_NPM_SCRIPTS = new Set([
+  'build',
+  'typecheck',
+  'build:check',
+  'test:check',
+  'test',
+  'lint',
+]);
+const SAFE_GH_SUBCMDS = {
+  pr: new Set(['view', 'list', 'checks', 'status', 'diff', 'comment', 'review', 'create', 'edit', 'merge', 'ready']),
+  issue: new Set(['view', 'list', 'comment', 'create', 'edit']),
+  run: new Set(['view', 'list', 'watch', 'rerun']),
+  workflow: new Set(['run', 'list', 'view']),
+};
+const SAFE_BODY_HEREDOC_REGEX =
+  /^\$\(cat\s+<<'([A-Za-z_][A-Za-z0-9_]*)'\r?\n([\s\S]*?)\r?\n\1\r?\n\)$/;
+const SAFE_TMP_JSON_SUBST_REGEX = /^\$\(cat\s+\/tmp\/[A-Za-z0-9_.-]+\.json\)$/;
 
-const DANGEROUS_PYTHON_REGEX =
-  /\b(?:os\.system|os\.popen|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|eval|exec|__import__|ctypes)\s*\(|shell\s*=\s*True/i;
+/**
+ * クォートと構造化置換を考慮した厳格レキサー。
+ * - セパレータはトップレベルの `&&` と改行のみ許可。
+ * - `;`, `|`, `||`, 単一 `&`, `<`, `>`, `>>`, `&>`, `<(`, `>(`, バッククォート、
+ *   未クォートの `$`, `(`, `)`, `{`, `}` はすべて即拒否。
+ * - ダブルクォート内の `$(...)` は `gh --body "$(cat <<'EOF'...)"` と
+ *   `pc-cli call ... "$(cat /tmp/<safe>.json)"` の 2 形式のみ厳格許可。
+ */
+const tokenizeWorkflowCode = (codeText) => {
+  const srcText = String(codeText || '');
+  const segments = [];
+  let curSeg = [];
+  let curTok = '';
+  let hasTok = false;
 
-const WORKFLOW_COMMAND_HEAD_REGEX =
-  /^(?:echo\s+|(?:~|\$HOME|\/home\/[A-Za-z0-9_.-]+)\/\.cargo\/bin\/pc-cli\s+(?:call|status|tools|ls|read|git-status|git-diff|phone-status)\b|pc-cli\s+(?:call|status|tools|ls|read|git-status|git-diff|phone-status)\b|git\s+(?:-[Cc]\s+\S+\s+|-[A-Za-z-]+\s+)*(?:status|diff|log|branch|rev-parse|add|commit|push|fetch|checkout|pull|show|switch)\b|gh\s+(?:pr\s+(?:view|list|checks|status|diff|comment|review|create|edit|merge|ready)|issue\s+(?:view|list|comment|create|edit|close)|run\s+(?:view|list|watch|rerun)|workflow\s+(?:run|list|view))\b|npm\s+run\s+(?:build|typecheck|build:check|test:check|test|lint)\b)/i;
+  const pushTok = () => {
+    if (hasTok) {
+      curSeg.push(curTok);
+      curTok = '';
+      hasTok = false;
+    }
+  };
+  const pushSeg = () => {
+    pushTok();
+    if (curSeg.length > 0) {
+      segments.push(curSeg);
+      curSeg = [];
+    }
+  };
 
-const PYTHON_HEREDOC_HEAD_REGEX = /^python3\s+-\s*<<\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?$/i;
+  let i = 0;
+  while (i < srcText.length) {
+    const ch = srcText[i];
+
+    // Whitespace (space/tab)
+    if (ch === ' ' || ch === '\t') {
+      pushTok();
+      i += 1;
+      continue;
+    }
+
+    // Newline acts as segment separator
+    if (ch === '\n' || ch === '\r') {
+      pushSeg();
+      i += 1;
+      continue;
+    }
+
+    // Allow only `&&` outside quotes
+    if (ch === '&') {
+      if (srcText[i + 1] === '&') {
+        pushSeg();
+        i += 2;
+        continue;
+      }
+      return { ok: false, reason: 'disallowed-operator-ampersand' };
+    }
+
+    // Reject all other shell operators / redirections / grouping / substitutions outside quotes
+    if (';|<>()`{}!\\'.includes(ch)) {
+      return { ok: false, reason: 'disallowed-shell-operator' };
+    }
+
+    // Allow bare `$HOME` prefix only; reject other unquoted `$`
+    if (ch === '$') {
+      if (srcText.startsWith('$HOME/', i)) {
+        curTok += '$HOME/';
+        hasTok = true;
+        i += 6;
+        continue;
+      }
+      return { ok: false, reason: 'disallowed-unquoted-dollar' };
+    }
+
+    // Single-quoted literal (no shell expansion)
+    if (ch === "'") {
+      const end = srcText.indexOf("'", i + 1);
+      if (end === -1) return { ok: false, reason: 'unclosed-single-quote' };
+      curTok += srcText.slice(i + 1, end);
+      hasTok = true;
+      i = end + 1;
+      continue;
+    }
+
+    // Double-quoted string with strict substitution check
+    if (ch === '"') {
+      let j = i + 1;
+      let buf = '';
+      while (j < srcText.length && srcText[j] !== '"') {
+        const inner = srcText[j];
+        if (inner === '`') return { ok: false, reason: 'disallowed-backtick' };
+        if (inner === '\\') {
+          if (j + 1 >= srcText.length) return { ok: false, reason: 'unclosed-double-quote' };
+          buf += srcText[j + 1];
+          j += 2;
+          continue;
+        }
+        buf += inner;
+        j += 1;
+      }
+      if (j >= srcText.length || srcText[j] !== '"') {
+        return { ok: false, reason: 'unclosed-double-quote' };
+      }
+      if (buf.includes('$(') || buf.includes('${')) {
+        const isSafeJsonSubst = SAFE_TMP_JSON_SUBST_REGEX.test(buf);
+        const bodyMatch = SAFE_BODY_HEREDOC_REGEX.exec(buf);
+        const isSafeBodyHeredoc =
+          Boolean(bodyMatch) &&
+          !bodyMatch[2].includes('$(') &&
+          !bodyMatch[2].includes('${') &&
+          !bodyMatch[2].includes('`');
+        if (!isSafeJsonSubst && !isSafeBodyHeredoc) {
+          return { ok: false, reason: 'unsafe-command-substitution' };
+        }
+      }
+      curTok += buf;
+      hasTok = true;
+      i = j + 1;
+      continue;
+    }
+
+    curTok += ch;
+    hasTok = true;
+    i += 1;
+  }
+
+  pushSeg();
+  return { ok: true, segments };
+};
+
+const isAllowedWorkflowSegment = (tokens) => {
+  if (!Array.isArray(tokens) || tokens.length === 0) return { ok: false, isEcho: false };
+  const cmd = tokens[0];
+  const args = tokens.slice(1);
+
+  if (cmd === 'echo') {
+    return { ok: args.length >= 1, isEcho: true };
+  }
+
+  if (SAFE_PC_CLI_PREFIX_REGEX.test(cmd)) {
+    const sub = args[0] ? args[0].toLowerCase() : '';
+    return { ok: SAFE_PC_CLI_SUBCMDS.has(sub), isEcho: false };
+  }
+
+  if (cmd === 'git') {
+    // Allow only safe global options (-C path, -c user.name=..., -c user.email=...)
+    let i = 0;
+    while (i < args.length && args[i].startsWith('-')) {
+      const opt = args[i];
+      if (opt === '-C' && i + 1 < args.length) {
+        i += 2;
+        continue;
+      }
+      if (opt === '-c' && i + 1 < args.length && SAFE_GIT_CONFIG_ALLOW_REGEX.test(args[i + 1])) {
+        i += 2;
+        continue;
+      }
+      if (opt === '--no-pager') {
+        i += 1;
+        continue;
+      }
+      return { ok: false, isEcho: false };
+    }
+    const sub = args[i] ? args[i].toLowerCase() : '';
+    const subArgs = args.slice(i + 1);
+    if (!SAFE_GIT_SUBCMDS.has(sub)) return { ok: false, isEcho: false };
+    if (sub === 'push') {
+      const hasUnsafePush = subArgs.some(
+        (a) =>
+          a.startsWith('+') ||
+          a.startsWith(':') ||
+          a === '-d' ||
+          /^--(?:force(?:-with-lease|-if-includes)?|delete|mirror|prune)(?:=|$)/i.test(a) ||
+          /^-[A-Za-z]*[fd]/.test(a)
+      );
+      if (hasUnsafePush) return { ok: false, isEcho: false };
+    }
+    return { ok: true, isEcho: false };
+  }
+
+  if (cmd === 'gh') {
+    const group = args[0] ? args[0].toLowerCase() : '';
+    const action = args[1] ? args[1].toLowerCase() : '';
+    const allowedActions = SAFE_GH_SUBCMDS[group];
+    return { ok: Boolean(allowedActions && allowedActions.has(action)), isEcho: false };
+  }
+
+  if (cmd === 'npm' && args[0] === 'run' && args.length === 2 && SAFE_NPM_SCRIPTS.has(args[1])) {
+    return { ok: true, isEcho: false };
+  }
+
+  return { ok: false, isEcho: false };
+};
 
 /**
  * 明示オプトイン (GEMINI_APPROVER_ALLOW_COMPOUND_WORKFLOW=1) 時のみ有効な
- * ワークフロー向け複合コマンド判定。
- * - 先頭が許可ワークフロー種別 (git/gh/pc-cli/npm run/echo/python3 heredoc) であること
- * - 破壊的シェルコマンド・ハード拒否パターンに一致しないこと
- * - python3 heredoc の場合は危険な OS/shell 実行プリミティブを含まないこと
- * - 単なる && 連結の場合は各セグメントが許可ワークフロー種別であること
+ * ワークフロー向け複合コマンド検証。
+ * 任意の python3 heredoc は任意コード実行になるため許可しない。
  */
-const matchCompoundWorkflow = (codeText, extraDenyPatterns = []) => {
-  const trimmed = String(codeText || '').trim();
-  if (!trimmed) return { matched: false, reason: 'empty-code' };
-
-  const lines = trimmed.split(/\r?\n/);
-  const firstLine = lines[0].trim();
-
-  // Check python3 heredoc first
-  const heredocMatch = PYTHON_HEREDOC_HEAD_REGEX.exec(firstLine);
-  if (heredocMatch) {
-    const marker = heredocMatch[1];
-    const bodyLines = lines.slice(1);
-    const closingIdx = bodyLines.findIndex((line) => line.trim() === marker);
-    const body = closingIdx >= 0 ? bodyLines.slice(0, closingIdx).join('\n') : bodyLines.join('\n');
-    if (DANGEROUS_PYTHON_REGEX.test(body)) {
-      return { matched: false, reason: 'dangerous-python-call' };
-    }
-    for (const pattern of extraDenyPatterns) {
-      if (pattern.test(trimmed)) {
-        return { matched: false, reason: 'matched-extra-deny-pattern', matchedPattern: pattern.source };
-      }
-    }
-    return { matched: true, matchedPattern: 'workflow:python3-heredoc' };
+const matchCompoundWorkflow = (codeText) => {
+  const lex = tokenizeWorkflowCode(codeText);
+  if (!lex.ok) {
+    return { matched: false, reason: lex.reason };
+  }
+  if (lex.segments.length === 0) {
+    return { matched: false, reason: 'empty-code' };
   }
 
-  // Reject bare $(...) substitution outside gh --body "$(cat <<'EOF'...)" or pc-cli call ... "$(cat /tmp/...json)"
-  const strippedSafeSub = trimmed
-    .replace(/--body\s+"\$\(cat\s+<<['"]?[A-Za-z_][A-Za-z0-9_]*['"]?[\s\S]*?\)"/gi, '--body ""')
-    .replace(/"\$\(cat\s+\/tmp\/[A-Za-z0-9_.-]+\.json\)"/gi, '""');
-  if (/\$\([^)]*\)/.test(strippedSafeSub) || /`[^`]+`/.test(strippedSafeSub)) {
-    return { matched: false, reason: 'unsafe-command-substitution' };
-  }
-
-  for (const pattern of extraDenyPatterns) {
-    if (pattern.test(trimmed)) {
-      return { matched: false, reason: 'matched-extra-deny-pattern', matchedPattern: pattern.source };
-    }
-  }
-
-  // Split top-level command lines (ignore JSON/heredoc body lines after first command)
-  const segments = strippedSafeSub
-    .split(/\s*&&\s*/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  if (segments.length === 0) return { matched: false, reason: 'empty-code' };
-
-  // Strip leading echo "..." header lines and verify each real command segment
   let sawRealWorkflowCmd = false;
-  for (const seg of segments) {
-    // Handle multi-line snippet where `echo "..."` is followed on the next line by a real command
-    const segLines = seg.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const firstSegLine = segLines[0] || '';
-    if (!WORKFLOW_COMMAND_HEAD_REGEX.test(firstSegLine)) {
+  for (const seg of lex.segments) {
+    const verdict = isAllowedWorkflowSegment(seg);
+    if (!verdict.ok) {
       return { matched: false, reason: 'workflow-segment-not-allowed' };
     }
-    if (/^echo\s+/i.test(firstSegLine)) {
-      // Check if the next line in the same segment starts a real command (e.g. echo "..."\npc-cli call ...)
-      const nextCmdLine = segLines.slice(1).find((l) => WORKFLOW_COMMAND_HEAD_REGEX.test(l) && !/^echo\s+/i.test(l));
-      if (nextCmdLine) {
-        sawRealWorkflowCmd = true;
-      }
-    } else {
+    if (!verdict.isEcho) {
       sawRealWorkflowCmd = true;
     }
   }
@@ -296,11 +465,21 @@ const checkGitSubcommandForDestructive = (args) => {
     subcommand === 'push' &&
     subArgs.some(
       (arg) =>
-        /^--(?:force(?:-with-lease|-if-includes)?|delete)(?:=|$)/i.test(arg) ||
-        /^-[A-Za-z]*f/.test(arg)
+        arg.startsWith('+') ||
+        arg.startsWith(':') ||
+        arg === '-d' ||
+        /^--(?:force(?:-with-lease|-if-includes)?|delete|mirror|prune)(?:=|$)/i.test(arg) ||
+        /^-[A-Za-z]*[fd]/.test(arg)
     )
   ) {
     return { matched: true, pattern: 'git-push-force' };
+  }
+
+  if (
+    (subcommand === 'checkout' && subArgs.includes('--') && subArgs.includes('.')) ||
+    (subcommand === 'switch' && subArgs.some((arg) => /^--discard-changes$/i.test(arg)))
+  ) {
+    return { matched: true, pattern: 'git-discard-changes' };
   }
 
   return { matched: false, pattern: null };
@@ -608,47 +787,12 @@ export const classifyApprovalCard = (card, config, options = {}) => {
     return { action: 'notify-only', reason: 'code-too-large' };
   }
 
-  if (codeText && SHELL_METACHAR_REGEX.test(codeText)) {
-    if (!config.allowCompoundWorkflow) {
-      return {
-        action: 'notify-only',
-        reason: 'matched-deny-pattern',
-        matchedPattern: 'shell-metachar-disallowed',
-      };
-    }
-
-    const destructiveCompound = detectDestructiveShellCommand(combined);
-    if (destructiveCompound.matched) {
-      return {
-        action: 'notify-only',
-        reason: 'matched-deny-pattern',
-        matchedPattern: destructiveCompound.pattern,
-      };
-    }
-
-    for (const pattern of HARD_WORKFLOW_DENY_PATTERNS) {
-      if (pattern.test(combined)) {
-        return {
-          action: 'notify-only',
-          reason: 'matched-deny-pattern',
-          matchedPattern: pattern.source,
-        };
-      }
-    }
-
-    const workflowMatch = matchCompoundWorkflow(codeText, config.extraDenyPatterns || []);
-    if (workflowMatch.matched) {
-      return {
-        action: 'auto-allow',
-        reason: 'matched-compound-workflow',
-        matchedPattern: workflowMatch.matchedPattern,
-      };
-    }
-
+  const isCompoundCandidate = Boolean(codeText && SHELL_METACHAR_REGEX.test(codeText));
+  if (isCompoundCandidate && !config.allowCompoundWorkflow) {
     return {
       action: 'notify-only',
       reason: 'matched-deny-pattern',
-      matchedPattern: workflowMatch.matchedPattern || workflowMatch.reason || 'shell-metachar-disallowed',
+      matchedPattern: 'shell-metachar-disallowed',
     };
   }
 
@@ -675,6 +819,22 @@ export const classifyApprovalCard = (card, config, options = {}) => {
   const allowPatterns = config.allowPatterns || [];
   if (allowPatterns.length === 0) {
     return { action: 'notify-only', reason: 'empty-allowlist-fail-closed' };
+  }
+
+  if (isCompoundCandidate) {
+    const workflowMatch = matchCompoundWorkflow(codeText);
+    if (workflowMatch.matched) {
+      return {
+        action: 'auto-allow',
+        reason: 'matched-compound-workflow',
+        matchedPattern: workflowMatch.matchedPattern,
+      };
+    }
+    return {
+      action: 'notify-only',
+      reason: 'matched-deny-pattern',
+      matchedPattern: workflowMatch.reason || 'shell-metachar-disallowed',
+    };
   }
 
   const allowTarget = codeText || bodyText;
