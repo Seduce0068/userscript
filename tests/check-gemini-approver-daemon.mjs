@@ -21,6 +21,7 @@ import {
   getSidebarIndicatorState,
   hasSidebarActiveIndicator,
   selectSweepTargets,
+  waitForConfirmationCard,
 } from '../src/daemon/gemini-approver-daemon.mjs';
 import {
   createNotifier,
@@ -955,6 +956,58 @@ const check = (cond, msg) => {
       sel.targets[2].href === '/app/idle-1',
     'selectSweepTargets orders flagged before active before round-robin'
   );
+}
+
+// 15. Wait for confirmation card after SPA navigation
+{
+  let polls = 0;
+  const delayedRes = await waitForConfirmationCard(
+    { isClosed: () => false },
+    {
+      timeoutMs: 2000,
+      intervalMs: 50,
+      scanFn: async () => {
+        polls += 1;
+        return polls >= 3 ? [{ kind: 'task', fingerprint: 'fp-1' }] : [];
+      },
+      sleepFn: async () => {},
+    }
+  );
+  check(
+    delayedRes.found === true && polls === 3,
+    'waitForConfirmationCard keeps polling until card renders and stops immediately'
+  );
+
+  let emptyPolls = 0;
+  const timeoutRes = await waitForConfirmationCard(
+    { isClosed: () => false },
+    {
+      timeoutMs: 120,
+      intervalMs: 40,
+      scanFn: async () => {
+        emptyPolls += 1;
+        return [];
+      },
+      sleepFn: async (ms) => new Promise((r) => setTimeout(r, ms)),
+    }
+  );
+  check(
+    timeoutRes.found === false && timeoutRes.aborted === false && emptyPolls >= 2,
+    'waitForConfirmationCard times out cleanly when no card appears'
+  );
+
+  const ac = new AbortController();
+  ac.abort();
+  const abortedRes = await waitForConfirmationCard(
+    { isClosed: () => false },
+    {
+      timeoutMs: 1000,
+      intervalMs: 50,
+      signal: ac.signal,
+      scanFn: async () => [],
+    }
+  );
+  check(abortedRes.found === false && abortedRes.aborted === true, 'waitForConfirmationCard respects abort signal');
 }
 
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);

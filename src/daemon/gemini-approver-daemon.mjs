@@ -7,6 +7,38 @@ import { loadBrowserScannerInitScript } from './browser-scanner.mjs';
 import { createNotifier, NotificationDeduplicator } from './notifier.mjs';
 import { classifyApprovalCard, detectAuthLost, parseDaemonConfig } from './policy.mjs';
 
+export const FLAG_NAV_WAIT_MS = 6000;
+export const DEFAULT_NAV_WAIT_MS = 2500;
+export const NAV_WAIT_POLL_MS = 500;
+
+export const waitForConfirmationCard = async (
+  page,
+  {
+    timeoutMs = DEFAULT_NAV_WAIT_MS,
+    intervalMs = NAV_WAIT_POLL_MS,
+    signal,
+    scanFn = scanPageCards,
+    sleepFn = abortableSleep,
+  } = {}
+) => {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (!signal?.aborted) {
+    if (typeof page?.isClosed === 'function' && page.isClosed()) {
+      return { found: false, aborted: true };
+    }
+    const cards = await scanFn(page);
+    if (Array.isArray(cards) && cards.length > 0) {
+      return { found: true, cards };
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return { found: false, aborted: false };
+    }
+    await sleepFn(Math.min(intervalMs, remaining), signal);
+  }
+  return { found: false, aborted: true };
+};
+
 export const abortableSleep = (ms, signal) =>
   new Promise((resolvePromise) => {
     if (signal?.aborted) {
@@ -588,7 +620,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       sweepCursor = nextCursor;
       if (config.debug) {
         console.info(
-          `[gemini-approver-daemon] Sweep threads=${threads.length} active=${threads.filter((t) => t.active).length} targets=${JSON.stringify(targets.map((t) => ({ href: t.href, active: Boolean(t.active) })))}`
+          `[gemini-approver-daemon] Sweep threads=${threads.length} flagged=${threads.filter((t) => t.flagged).length} active=${threads.filter((t) => t.active).length} targets=${JSON.stringify(targets.map((t) => ({ href: t.href, flagged: Boolean(t.flagged), active: Boolean(t.active) })))}`
         );
       }
 
@@ -604,7 +636,12 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
           if (!navigated) {
             continue;
           }
-          await abortableSleep(1000, stopController.signal);
+          const waitMs = target.flagged ? FLAG_NAV_WAIT_MS : DEFAULT_NAV_WAIT_MS;
+          await waitForConfirmationCard(page, {
+            timeoutMs: waitMs,
+            intervalMs: NAV_WAIT_POLL_MS,
+            signal: stopController.signal,
+          });
           if (stopController.signal.aborted) break;
         }
         const res = await processCurrentPage(page, config, notifier, handledClicks, {
