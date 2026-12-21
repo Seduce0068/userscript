@@ -798,4 +798,71 @@ const check = (cond, msg) => {
   );
 }
 
+// 12. Explicit opt-in allow-all mode (GEMINI_APPROVER_ALLOW_ALL=1)
+{
+  const defaultOff = parseDaemonConfig({ GEMINI_APPROVER_MODE: 'auto-allow' }, []);
+  check(defaultOff.allowAll === false, 'allowAll defaults to false');
+
+  const allowAllCfg = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_MODE: 'auto-allow',
+      GEMINI_APPROVER_ALLOW_KINDS: 'task,mcp',
+      GEMINI_APPROVER_ALLOW_ALL: '1',
+    },
+    []
+  );
+  check(allowAllCfg.allowAll === true, 'allowAll enables on =1');
+
+  const allowAllTrueCfg = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_MODE: 'auto-allow',
+      GEMINI_APPROVER_ALLOW_KINDS: 'task',
+      GEMINI_APPROVER_ALLOW_ALL: 'true',
+    },
+    []
+  );
+  check(allowAllTrueCfg.allowAll === true, 'allowAll enables on =true');
+
+  // Dry-run flag & notify-only mode still override allowAll
+  const dryRunCfg = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_MODE: 'auto-allow',
+      GEMINI_APPROVER_ALLOW_ALL: '1',
+    },
+    ['--dry-run']
+  );
+  check(
+    classifyApprovalCard({ kind: 'task', bodyText: '続行しますか？', codeText: 'python3 - << \'EOF\'\nprint(1)\nEOF' }, dryRunCfg).reason === 'dry-run-mode',
+    '--dry-run still overrides GEMINI_APPROVER_ALLOW_ALL=1'
+  );
+
+  // PAUSE kill switch still overrides allowAll
+  check(
+    classifyApprovalCard({ kind: 'task', bodyText: '続行しますか？', codeText: 'git status' }, allowAllCfg, { paused: true }).reason === 'paused-kill-switch',
+    'PAUSE kill switch still overrides GEMINI_APPROVER_ALLOW_ALL=1'
+  );
+
+  // allowKinds still enforced
+  check(
+    classifyApprovalCard({ kind: 'mcp', bodyText: '許可しますか？', codeText: '' }, allowAllTrueCfg).reason === 'kind-not-allowed',
+    'allowKinds still enforced when GEMINI_APPROVER_ALLOW_ALL=1'
+  );
+
+  // Real-world compound / python heredoc / substitution cards are auto-allowed
+  for (const sample of [
+    'python3 - << \'EOF\'\nimport subprocess\nsubprocess.run(["pc-cli", "call", "pc.dsh_run_status"])\nEOF',
+    'gh pr comment 105 --repo Seduce0068/openrustbooks --body "$(cat <<\'EOF\'\nreview\nEOF\n)"',
+    'git add -A && git commit -m "chore: update"',
+  ]) {
+    const res = classifyApprovalCard(
+      { kind: 'task', bodyText: 'この操作を続行してもよろしいですか？', codeText: sample },
+      allowAllCfg
+    );
+    check(
+      res.action === 'auto-allow' && res.reason === 'allow-all-opt-in',
+      `allowAll auto-approves task card: ${sample.slice(0, 40)}`
+    );
+  }
+}
+
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);
