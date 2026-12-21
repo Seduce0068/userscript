@@ -24,27 +24,6 @@ on:
       - 'package-lock.json'
       - '.github/workflows/userscript-tests.yml'
   pull_request:
-    paths:
-      - 'Android DevTools & Hardened Log Export.js'
-      - 'Force PWA Everywhere.js'
-      - 'gemini-default-task.user.js'
-      - 'gemini-safe-auto-approve.user.js'
-      - 'globalfontchangeer-2.js'
-      - 'google-hide-ai-overview.user.js'
-      - 'nicovideo-mobile-ui.js'
-      - 'nicovideo-shorts-blocker.user.js'
-      - 'openFilter.js'
-      - 'twitterTool.js'
-      - 'x-video-swipe-blocker.user.js'
-      - 'youtube-shorts-blocker.user.js'
-      - 'src/**'
-      - 'tsconfig.json'
-      - 'gas/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/userscript-tests.yml'
 
 permissions:
   contents: read

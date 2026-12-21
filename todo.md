@@ -173,7 +173,7 @@ status: current
 
 ## メモ
 
-- グローバルTODO: `~/.config/opencode/todo.md`（複数プロジェクト横断のタスク用）。
+- グローバルTODO: 複数プロジェクト横断のタスクは各環境の管理場所（または別リポジトリのトラッカー）で管理する。
 - 却下・保留: `text-size-adjust` と `overflow-x:hidden` は仕様変更のため
   既存方針を維持。nicovideo の `:has()` フォールバックと `dvh` の
   `vh` フォールバックは Baseline 対応済みで不要と判定。
