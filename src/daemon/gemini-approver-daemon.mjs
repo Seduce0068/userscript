@@ -7,6 +7,31 @@ import { loadBrowserScannerInitScript } from './browser-scanner.mjs';
 import { createNotifier, NotificationDeduplicator } from './notifier.mjs';
 import { classifyApprovalCard, detectAuthLost, parseDaemonConfig } from './policy.mjs';
 
+export const DEFAULT_CLICK_COOLDOWN_MS = 60 * 1000;
+
+const isClickOnCooldown = (handledClicks, key, nowMs = Date.now(), cooldownMs = DEFAULT_CLICK_COOLDOWN_MS) => {
+  if (!handledClicks) return false;
+  if (handledClicks instanceof Map) {
+    const expiresAt = handledClicks.get(key);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= nowMs) {
+      handledClicks.delete(key);
+      return false;
+    }
+    return true;
+  }
+  return handledClicks.has(key);
+};
+
+const markClickHandled = (handledClicks, key, nowMs = Date.now(), cooldownMs = DEFAULT_CLICK_COOLDOWN_MS) => {
+  if (!handledClicks) return;
+  if (handledClicks instanceof Map) {
+    handledClicks.set(key, nowMs + Math.max(0, cooldownMs));
+    return;
+  }
+  handledClicks.add(key);
+};
+
 export const FLAG_NAV_WAIT_MS = 6000;
 export const DEFAULT_NAV_WAIT_MS = 2500;
 export const NAV_WAIT_POLL_MS = 500;
@@ -430,7 +455,7 @@ export const processCurrentPage = async (
 
     if (decision.action === 'auto-allow') {
       const clickKey = `${url}|${card.fingerprint}`;
-      if (handledClicks.has(clickKey)) {
+      if (isClickOnCooldown(handledClicks, clickKey, Date.now(), config.clickCooldownMs ?? DEFAULT_CLICK_COOLDOWN_MS)) {
         continue;
       }
       // Pre-click audit: if audit logging itself fails, fail closed and do NOT click.
@@ -454,7 +479,7 @@ export const processCurrentPage = async (
         checkPaused,
       });
       if (clickResult.clicked) {
-        handledClicks.add(clickKey);
+        markClickHandled(handledClicks, clickKey, Date.now(), config.clickCooldownMs ?? DEFAULT_CLICK_COOLDOWN_MS);
       }
       await safeAudit(config.auditLogPath, {
         event: clickResult.clicked ? 'auto-approved' : 'auto-approve-aborted',
@@ -599,7 +624,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       pollIntervalMs: config.pollIntervalMs,
     });
 
-    const handledClicks = new Set();
+    const handledClicks = new Map();
     let sweepCursor = 0;
 
     while (!stopController.signal.aborted) {
