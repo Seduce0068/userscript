@@ -32,6 +32,53 @@ const markClickHandled = (handledClicks, key, nowMs = Date.now(), cooldownMs = D
   handledClicks.add(key);
 };
 
+export const withSweepTimeout = async (fn, timeoutMs, label = 'sweep', { parentSignal } = {}) => {
+  const controller = new AbortController();
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason);
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason);
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  let timer = null;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => fn(controller.signal)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`${label} timed out after ${timeoutMs}ms`);
+          err.name = 'SweepTimeoutError';
+          controller.abort(err);
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  }
+};
+
+export const boundedCloseContext = async (context, timeoutMs = 5000) => {
+  if (!context) return { ok: true, timedOut: false };
+  try {
+    await withSweepTimeout(() => context.close(), timeoutMs, 'context.close');
+    return { ok: true, timedOut: false };
+  } catch (err) {
+    const timedOut = err?.name === 'SweepTimeoutError';
+    console.error(
+      `[gemini-approver-daemon] context.close ${timedOut ? 'timed out' : 'failed'}: ${redactSecrets(err?.message || String(err), 200)}`
+    );
+    return { ok: false, timedOut, error: err };
+  }
+};
+
 export const FLAG_NAV_WAIT_MS = 6000;
 export const DEFAULT_NAV_WAIT_MS = 2500;
 export const NAV_WAIT_POLL_MS = 500;
@@ -351,6 +398,9 @@ export const clickVerifiedCard = async (
   if (pauseFile && (await checkPaused(pauseFile))) {
     return { clicked: false, reason: 'paused-kill-switch' };
   }
+  if (signal?.aborted) {
+    return { clicked: false, reason: 'aborted' };
+  }
   try {
     return await page.evaluate((targetFingerprint) => {
       const core = globalThis.__geminiApprovalCore;
@@ -402,6 +452,9 @@ export const processCurrentPage = async (
 
   const auth = detectAuthLost(url, bodySnippet);
   if (auth.authLost) {
+    if (signal?.aborted) {
+      return { authLost: false, exitCode: 0, cardCount: 0, aborted: true };
+    }
     const alreadyNotified = config.authLostMarkerFile
       ? await hasMarkerFile(config.authLostMarkerFile)
       : false;
@@ -416,6 +469,9 @@ export const processCurrentPage = async (
     if (alreadyNotified) {
       return { authLost: true, exitCode: 2, cardCount: 0 };
     }
+    if (signal?.aborted) {
+      return { authLost: false, exitCode: 0, cardCount: 0, aborted: true };
+    }
 
     const notifyRes = await safeNotify(notifier, config.auditLogPath, {
       event: 'auth-lost',
@@ -425,6 +481,10 @@ export const processCurrentPage = async (
       url,
       reason: auth.reason,
     });
+
+    if (signal?.aborted) {
+      return { authLost: false, exitCode: 0, cardCount: 0, aborted: true };
+    }
 
     if (notifyRes.sent === true) {
       if (config.authLostMarkerFile) {
@@ -441,6 +501,9 @@ export const processCurrentPage = async (
     return { authLost: true, exitCode, cardCount: 0 };
   }
 
+  if (signal?.aborted) {
+    return { authLost: false, exitCode: 0, cardCount: 0, aborted: true };
+  }
   if (config.authLostMarkerFile && isAuthenticatedGeminiPage(url, bodySnippet)) {
     await clearMarkerFile(config.authLostMarkerFile);
   }
@@ -458,6 +521,7 @@ export const processCurrentPage = async (
       if (isClickOnCooldown(handledClicks, clickKey, Date.now(), config.clickCooldownMs ?? DEFAULT_CLICK_COOLDOWN_MS)) {
         continue;
       }
+      if (signal?.aborted) break;
       // Pre-click audit: if audit logging itself fails, fail closed and do NOT click.
       const preAuditOk = await safeAudit(config.auditLogPath, {
         event: 'auto-approve-attempt',
@@ -473,6 +537,7 @@ export const processCurrentPage = async (
         continue;
       }
 
+      if (signal?.aborted) break;
       const clickResult = await clickCard(page, card.fingerprint, config.settleMs, {
         pauseFile: config.pauseFile,
         signal,
@@ -481,6 +546,7 @@ export const processCurrentPage = async (
       if (clickResult.clicked) {
         markClickHandled(handledClicks, clickKey, Date.now(), config.clickCooldownMs ?? DEFAULT_CLICK_COOLDOWN_MS);
       }
+      if (signal?.aborted) break;
       await safeAudit(config.auditLogPath, {
         event: clickResult.clicked ? 'auto-approved' : 'auto-approve-aborted',
         kind: card.kind,
@@ -505,6 +571,7 @@ export const processCurrentPage = async (
       continue;
     }
 
+    if (signal?.aborted) break;
     const notifyResult = await safeNotify(notifier, config.auditLogPath, {
       event: 'approval-pending',
       dedupKey: `pending:${card.fingerprint}`,
@@ -589,9 +656,14 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
         }
       };
 
+      let pollAuthTimer = null;
       const closePromise = new Promise((resolveClose) => {
         const onAbort = () => {
-          context.close().catch(() => {}).finally(resolveClose);
+          if (pollAuthTimer !== null) {
+            clearInterval(pollAuthTimer);
+            pollAuthTimer = null;
+          }
+          boundedCloseContext(context, 5000).finally(resolveClose);
         };
         if (stopController.signal.aborted) {
           onAbort();
@@ -604,12 +676,15 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
         });
       });
 
-      const pollAuthTimer = setInterval(() => {
+      pollAuthTimer = setInterval(() => {
         checkAuthStatus().catch(() => {});
       }, 2000);
       await checkAuthStatus();
       await closePromise;
-      clearInterval(pollAuthTimer);
+      if (pollAuthTimer !== null) {
+        clearInterval(pollAuthTimer);
+        pollAuthTimer = null;
+      }
 
       if (sawAuthenticated) {
         await clearMarkerFile(config.authLostMarkerFile);
@@ -622,6 +697,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       mode: config.mode,
       sweepLimit: config.sweepLimit,
       pollIntervalMs: config.pollIntervalMs,
+      sweepTimeoutMs: config.sweepTimeoutMs,
     });
 
     const handledClicks = new Map();
@@ -632,50 +708,76 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
         return 1;
       }
 
-      const currentResult = await processCurrentPage(page, config, notifier, handledClicks, {
-        signal: stopController.signal,
-        auditDedup,
-      });
-      if (currentResult.authLost) {
-        return currentResult.exitCode;
-      }
+      const sweepStartedAt = Date.now();
+      let sweepOutcome;
+      try {
+        sweepOutcome = await withSweepTimeout(
+          async (sweepSignal) => {
+            const currentResult = await processCurrentPage(page, config, notifier, handledClicks, {
+              signal: sweepSignal,
+              auditDedup,
+            });
+            if (currentResult.authLost) {
+              return { exitCode: currentResult.exitCode };
+            }
+            if (sweepSignal.aborted) return null;
 
-      const threads = await collectSidebarThreads(page, config.sweepLimit);
-      const { targets, nextCursor } = selectSweepTargets(threads, sweepCursor);
-      sweepCursor = nextCursor;
-      if (config.debug) {
-        console.info(
-          `[gemini-approver-daemon] Sweep threads=${threads.length} flagged=${threads.filter((t) => t.flagged).length} active=${threads.filter((t) => t.active).length} targets=${JSON.stringify(targets.map((t) => ({ href: t.href, flagged: Boolean(t.flagged), active: Boolean(t.active) })))}`
+            const threads = await collectSidebarThreads(page, config.sweepLimit);
+            if (sweepSignal.aborted) return null;
+            const { targets, nextCursor } = selectSweepTargets(threads, sweepCursor);
+            sweepCursor = nextCursor;
+            if (config.debug) {
+              console.info(
+                `[gemini-approver-daemon] Sweep threads=${threads.length} flagged=${threads.filter((t) => t.flagged).length} active=${threads.filter((t) => t.active).length} targets=${JSON.stringify(targets.map((t) => ({ href: t.href, flagged: Boolean(t.flagged), active: Boolean(t.active) })))}`
+              );
+            }
+
+            for (const target of targets) {
+              if (sweepSignal.aborted) break;
+              if (page.isClosed()) return { exitCode: 1 };
+              const targetUrl = new URL(target.href, config.baseUrl).toString();
+              if (page.url() !== targetUrl) {
+                const navigated = await page
+                  .goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 })
+                  .then(() => true)
+                  .catch(() => false);
+                if (!navigated || sweepSignal.aborted) {
+                  continue;
+                }
+                const waitMs = target.flagged ? FLAG_NAV_WAIT_MS : DEFAULT_NAV_WAIT_MS;
+                await waitForConfirmationCard(page, {
+                  timeoutMs: waitMs,
+                  intervalMs: NAV_WAIT_POLL_MS,
+                  signal: sweepSignal,
+                });
+                if (sweepSignal.aborted) break;
+              }
+              const res = await processCurrentPage(page, config, notifier, handledClicks, {
+                signal: sweepSignal,
+                auditDedup,
+              });
+              if (res.authLost) {
+                return { exitCode: res.exitCode };
+              }
+            }
+            return null;
+          },
+          config.sweepTimeoutMs,
+          'sweep',
+          { parentSignal: stopController.signal }
         );
+      } catch (err) {
+        if (err?.name === 'SweepTimeoutError') {
+          const elapsedMs = Date.now() - sweepStartedAt;
+          console.error(
+            `[gemini-approver-daemon] Sweep timed out after ${elapsedMs}ms (limit=${config.sweepTimeoutMs}ms); exiting for restart.`
+          );
+          return 1;
+        }
+        throw err;
       }
-
-      for (const target of targets) {
-        if (stopController.signal.aborted) break;
-        if (page.isClosed()) return 1;
-        const targetUrl = new URL(target.href, config.baseUrl).toString();
-        if (page.url() !== targetUrl) {
-          const navigated = await page
-            .goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 })
-            .then(() => true)
-            .catch(() => false);
-          if (!navigated) {
-            continue;
-          }
-          const waitMs = target.flagged ? FLAG_NAV_WAIT_MS : DEFAULT_NAV_WAIT_MS;
-          await waitForConfirmationCard(page, {
-            timeoutMs: waitMs,
-            intervalMs: NAV_WAIT_POLL_MS,
-            signal: stopController.signal,
-          });
-          if (stopController.signal.aborted) break;
-        }
-        const res = await processCurrentPage(page, config, notifier, handledClicks, {
-          signal: stopController.signal,
-          auditDedup,
-        });
-        if (res.authLost) {
-          return res.exitCode;
-        }
+      if (sweepOutcome !== null) {
+        return sweepOutcome.exitCode;
       }
 
       if (config.once) {
@@ -689,7 +791,10 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
     process.off('SIGINT', requestStop);
     process.off('SIGTERM', requestStop);
     if (context) {
-      await context.close().catch(() => {});
+      const closeRes = await boundedCloseContext(context, 5000);
+      if (closeRes.timedOut) {
+        return 1;
+      }
     }
   }
 };
@@ -700,13 +805,13 @@ const isDirectRun =
 if (isDirectRun) {
   runDaemon()
     .then((code) => {
-      process.exitCode = code;
+      process.exit(code ?? 0);
     })
     .catch((err) => {
       console.error(
         '[gemini-approver-daemon] Fatal error:',
         redactSecrets(err?.message || String(err), 200)
       );
-      process.exitCode = 1;
+      process.exit(1);
     });
 }

@@ -22,6 +22,7 @@ import {
   hasSidebarActiveIndicator,
   selectSweepTargets,
   waitForConfirmationCard,
+  withSweepTimeout,
 } from '../src/daemon/gemini-approver-daemon.mjs';
 import {
   createNotifier,
@@ -1058,6 +1059,77 @@ const check = (cond, msg) => {
   check(
     res.cardCount === 1 && callCount === 1 && clicks.get(key) > Date.now(),
     'Expired handledClicks TTL entry allows re-clicking recurring identical card and refreshes cooldown'
+  );
+}
+
+// 17. Sweep timeout config parsing & withSweepTimeout abort propagation
+{
+  const defCfg = parseDaemonConfig({}, []);
+  check(defCfg.sweepTimeoutMs === 180000, 'Default sweepTimeoutMs is 180000ms');
+  const minCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '100' }, []);
+  check(minCfg.sweepTimeoutMs === 30000, 'sweepTimeoutMs is clamped to minimum 30000ms');
+  const maxCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '9999999' }, []);
+  check(maxCfg.sweepTimeoutMs === 600000, 'sweepTimeoutMs is clamped to maximum 600000ms');
+  const customCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '90000' }, []);
+  check(customCfg.sweepTimeoutMs === 90000, 'Valid sweepTimeoutMs is accepted');
+
+  const fastVal = await withSweepTimeout(async () => 'ok', 200, 'fast-test');
+  check(fastVal === 'ok', 'withSweepTimeout returns resolved value before deadline');
+
+  let timedOutErr = null;
+  let signalAborted = false;
+  let sideEffectRanAfterTimeout = false;
+  try {
+    await withSweepTimeout(
+      (sig) =>
+        new Promise((resolve) => {
+          sig.addEventListener('abort', () => {
+            signalAborted = true;
+          });
+          setTimeout(() => {
+            if (!sig.aborted) {
+              sideEffectRanAfterTimeout = true;
+            }
+            resolve('late');
+          }, 80);
+        }),
+      25,
+      'hung-test'
+    );
+  } catch (err) {
+    timedOutErr = err;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  check(
+    timedOutErr !== null && timedOutErr.name === 'SweepTimeoutError' && timedOutErr.message.includes('hung-test'),
+    'withSweepTimeout rejects with SweepTimeoutError when operation hangs'
+  );
+  check(signalAborted === true, 'withSweepTimeout aborts passed AbortSignal on timeout');
+  check(sideEffectRanAfterTimeout === false, 'Guarded side effect does not run after sweep timeout');
+}
+
+// 18. clickVerifiedCard aborts without calling page.evaluate if signal aborts during checkPaused
+{
+  let evaluateCalled = false;
+  const fakePage = {
+    evaluate: async () => {
+      evaluateCalled = true;
+      return { clicked: true, reason: 'ok' };
+    },
+  };
+  const ac = new AbortController();
+  const res = await clickVerifiedCard(fakePage, 'task-abort-test', 1, {
+    pauseFile: '/tmp/nonexistent-pause-file-abort-test',
+    signal: ac.signal,
+    checkPaused: async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      ac.abort(new Error('sweep timed out'));
+      return false;
+    },
+  });
+  check(
+    res.clicked === false && res.reason === 'aborted' && evaluateCalled === false,
+    'clickVerifiedCard aborts without clicking when signal aborts during checkPaused await'
   );
 }
 
