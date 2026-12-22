@@ -226,10 +226,19 @@ const safeNotify = async (notifier, auditLogPath, payload) => {
  * active 判定（スピナー等）が一部スレッドに張り付いても他スレッドが餓死しないよう、
  * active スレッドを優先しつつ毎周期必ずラウンドロビンで非 active スレッドを 1 件混ぜる。
  */
-export const selectSweepTargets = (threads, cursor = 0) => {
+export const selectSweepTargets = (threads, cursor = 0, options = {}) => {
   if (!Array.isArray(threads) || threads.length === 0) {
-    return { targets: [], nextCursor: 0 };
+    return { targets: [], nextCursor: 0, didRoundRobin: false };
   }
+
+  const {
+    nowMs = Date.now(),
+    lastRoundRobinAtMs = 0,
+    roundRobinIntervalMs = 0,
+    lastVisitedByHref = null,
+    activeSweepIntervalMs = 0,
+    skipRoundRobinWhenFlagged = false,
+  } = options;
 
   const len = threads.length;
   const start = ((cursor % len) + len) % len;
@@ -246,22 +255,38 @@ export const selectSweepTargets = (threads, cursor = 0) => {
 
   for (const t of activeThreads) {
     if (!t?.href || seen.has(t.href)) continue;
+    if (lastVisitedByHref && activeSweepIntervalMs > 0) {
+      const lastAt = lastVisitedByHref.get(t.href);
+      if (lastAt !== undefined && nowMs - lastAt < activeSweepIntervalMs) {
+        seen.add(t.href);
+        continue;
+      }
+    }
     seen.add(t.href);
     targets.push(t);
   }
 
-  let nextCursor = (start + 1) % len;
-  for (let offset = 0; offset < len; offset += 1) {
-    const idx = (start + offset) % len;
-    const candidate = threads[idx];
-    if (!candidate?.href || seen.has(candidate.href)) continue;
-    seen.add(candidate.href);
-    targets.push(candidate);
-    nextCursor = (idx + 1) % len;
-    break;
+  const roundRobinAllowed =
+    (!skipRoundRobinWhenFlagged || flaggedThreads.length === 0) &&
+    (roundRobinIntervalMs <= 0 || nowMs - lastRoundRobinAtMs >= roundRobinIntervalMs);
+
+  let nextCursor = start;
+  let didRoundRobin = false;
+  if (roundRobinAllowed) {
+    nextCursor = (start + 1) % len;
+    for (let offset = 0; offset < len; offset += 1) {
+      const idx = (start + offset) % len;
+      const candidate = threads[idx];
+      if (!candidate?.href || seen.has(candidate.href)) continue;
+      seen.add(candidate.href);
+      targets.push(candidate);
+      nextCursor = (idx + 1) % len;
+      didRoundRobin = true;
+      break;
+    }
   }
 
-  return { targets, nextCursor };
+  return { targets, nextCursor, didRoundRobin };
 };
 
 export const SIDEBAR_FLAG_LIGATURES = ['flag', 'outlined_flag', 'flag_circle', 'priority_high'];
@@ -698,9 +723,15 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       sweepLimit: config.sweepLimit,
       pollIntervalMs: config.pollIntervalMs,
       sweepTimeoutMs: config.sweepTimeoutMs,
+      roundRobinIntervalMs: config.roundRobinIntervalMs,
+      activeSweepIntervalMs: config.activeSweepIntervalMs,
+      sidebarRefreshIntervalMs: config.sidebarRefreshIntervalMs,
     });
 
     const handledClicks = new Map();
+    const lastVisitedByHref = new Map();
+    let lastRoundRobinAtMs = 0;
+    let lastSidebarRefreshAtMs = Date.now();
     let sweepCursor = 0;
 
     while (!stopController.signal.aborted) {
@@ -724,8 +755,29 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
 
             const threads = await collectSidebarThreads(page, config.sweepLimit);
             if (sweepSignal.aborted) return null;
-            const { targets, nextCursor } = selectSweepTargets(threads, sweepCursor);
+            const nowMs = Date.now();
+            const hasFlagged = threads.some((t) => t?.flagged);
+            const { targets, nextCursor, didRoundRobin } = selectSweepTargets(threads, sweepCursor, {
+              nowMs,
+              lastRoundRobinAtMs,
+              roundRobinIntervalMs: config.roundRobinIntervalMs,
+              lastVisitedByHref,
+              activeSweepIntervalMs: config.activeSweepIntervalMs,
+              skipRoundRobinWhenFlagged: true,
+            });
             sweepCursor = nextCursor;
+            if (didRoundRobin) {
+              lastRoundRobinAtMs = nowMs;
+            }
+            if (!hasFlagged && targets.length === 0 && nowMs - lastSidebarRefreshAtMs >= config.sidebarRefreshIntervalMs) {
+              if (config.debug) {
+                console.info('[gemini-approver-daemon] Periodic sidebar refresh goto baseUrl');
+              }
+              await page
+                .goto(config.baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 })
+                .catch(() => {});
+              lastSidebarRefreshAtMs = nowMs;
+            }
             if (config.debug) {
               console.info(
                 `[gemini-approver-daemon] Sweep threads=${threads.length} flagged=${threads.filter((t) => t.flagged).length} active=${threads.filter((t) => t.active).length} targets=${JSON.stringify(targets.map((t) => ({ href: t.href, flagged: Boolean(t.flagged), active: Boolean(t.active) })))}`
@@ -751,6 +803,9 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
                   signal: sweepSignal,
                 });
                 if (sweepSignal.aborted) break;
+              }
+              if (target?.href) {
+                lastVisitedByHref.set(target.href, Date.now());
               }
               const res = await processCurrentPage(page, config, notifier, handledClicks, {
                 signal: sweepSignal,
