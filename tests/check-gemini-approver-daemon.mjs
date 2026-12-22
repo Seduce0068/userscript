@@ -1108,4 +1108,29 @@ const check = (cond, msg) => {
   check(sideEffectRanAfterTimeout === false, 'Guarded side effect does not run after sweep timeout');
 }
 
+// 18. clickVerifiedCard aborts without calling page.evaluate if signal aborts during checkPaused
+{
+  let evaluateCalled = false;
+  const fakePage = {
+    evaluate: async () => {
+      evaluateCalled = true;
+      return { clicked: true, reason: 'ok' };
+    },
+  };
+  const ac = new AbortController();
+  const res = await clickVerifiedCard(fakePage, 'task-abort-test', 1, {
+    pauseFile: '/tmp/nonexistent-pause-file-abort-test',
+    signal: ac.signal,
+    checkPaused: async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      ac.abort(new Error('sweep timed out'));
+      return false;
+    },
+  });
+  check(
+    res.clicked === false && res.reason === 'aborted' && evaluateCalled === false,
+    'clickVerifiedCard aborts without clicking when signal aborts during checkPaused await'
+  );
+}
+
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);

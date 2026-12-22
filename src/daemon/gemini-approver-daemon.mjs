@@ -398,6 +398,9 @@ export const clickVerifiedCard = async (
   if (pauseFile && (await checkPaused(pauseFile))) {
     return { clicked: false, reason: 'paused-kill-switch' };
   }
+  if (signal?.aborted) {
+    return { clicked: false, reason: 'aborted' };
+  }
   try {
     return await page.evaluate((targetFingerprint) => {
       const core = globalThis.__geminiApprovalCore;
@@ -465,6 +468,9 @@ export const processCurrentPage = async (
 
     if (alreadyNotified) {
       return { authLost: true, exitCode: 2, cardCount: 0 };
+    }
+    if (signal?.aborted) {
+      return { authLost: false, exitCode: 0, cardCount: 0, aborted: true };
     }
 
     const notifyRes = await safeNotify(notifier, config.auditLogPath, {
@@ -540,6 +546,7 @@ export const processCurrentPage = async (
       if (clickResult.clicked) {
         markClickHandled(handledClicks, clickKey, Date.now(), config.clickCooldownMs ?? DEFAULT_CLICK_COOLDOWN_MS);
       }
+      if (signal?.aborted) break;
       await safeAudit(config.auditLogPath, {
         event: clickResult.clicked ? 'auto-approved' : 'auto-approve-aborted',
         kind: card.kind,
