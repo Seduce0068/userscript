@@ -1133,4 +1133,132 @@ const check = (cond, msg) => {
   );
 }
 
+// 19. Sweep navigation throttling config & selectSweepTargets cooldowns
+{
+  const defCfg = parseDaemonConfig({}, []);
+  check(defCfg.roundRobinIntervalMs === 300000, 'Default roundRobinIntervalMs is 300000ms (5m)');
+  check(defCfg.activeSweepIntervalMs === 90000, 'Default activeSweepIntervalMs is 90000ms (90s)');
+  check(defCfg.sidebarRefreshIntervalMs === 900000, 'Default sidebarRefreshIntervalMs is 900000ms (15m)');
+
+  const zeroCfg = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_ROUND_ROBIN_INTERVAL_MS: '0',
+      GEMINI_APPROVER_ACTIVE_SWEEP_INTERVAL_MS: '0',
+    },
+    []
+  );
+  check(zeroCfg.roundRobinIntervalMs === 0, 'roundRobinIntervalMs=0 disables throttling');
+  check(zeroCfg.activeSweepIntervalMs === 0, 'activeSweepIntervalMs=0 disables throttling');
+
+  const clampCfg = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_ROUND_ROBIN_INTERVAL_MS: '500',
+      GEMINI_APPROVER_ACTIVE_SWEEP_INTERVAL_MS: '9999999',
+      GEMINI_APPROVER_SIDEBAR_REFRESH_INTERVAL_MS: '100',
+    },
+    []
+  );
+  check(clampCfg.roundRobinIntervalMs === 10000, 'Positive roundRobinIntervalMs clamps to min 10000ms');
+  check(clampCfg.activeSweepIntervalMs === 1800000, 'activeSweepIntervalMs clamps to max 1800000ms');
+  check(clampCfg.sidebarRefreshIntervalMs === 60000, 'sidebarRefreshIntervalMs clamps to min 60000ms');
+
+  const threads = [
+    { href: '/app/flag-1', flagged: true, active: false },
+    { href: '/app/act-1', flagged: false, active: true },
+    { href: '/app/idle-1', flagged: false, active: false },
+  ];
+  const visited = new Map([['/app/act-1', 100000]]);
+
+  // During cooldown with flagged present: only flagged is visited; no active, no round-robin
+  const rFlag = selectSweepTargets(threads, 0, {
+    nowMs: 120000,
+    lastRoundRobinAtMs: 110000,
+    roundRobinIntervalMs: 300000,
+    lastVisitedByHref: visited,
+    activeSweepIntervalMs: 90000,
+    skipRoundRobinWhenFlagged: true,
+  });
+  check(
+    rFlag.targets.length === 1 && rFlag.targets[0].href === '/app/flag-1' && rFlag.didRoundRobin === false,
+    'During cooldown with flagged thread, only flagged is selected'
+  );
+
+  // Without flagged, during both cooldowns: empty targets (stay idle)
+  const noFlagThreads = threads.slice(1);
+  const rIdle = selectSweepTargets(noFlagThreads, 0, {
+    nowMs: 120000,
+    lastRoundRobinAtMs: 110000,
+    roundRobinIntervalMs: 300000,
+    lastVisitedByHref: visited,
+    activeSweepIntervalMs: 90000,
+    skipRoundRobinWhenFlagged: true,
+  });
+  check(
+    rIdle.targets.length === 0 && rIdle.didRoundRobin === false,
+    'When idle and inside cooldowns, no unnecessary navigation target is selected'
+  );
+
+  // After active cooldown expires (90s), active is selected again
+  const rAct = selectSweepTargets(noFlagThreads, 0, {
+    nowMs: 195000,
+    lastRoundRobinAtMs: 110000,
+    roundRobinIntervalMs: 300000,
+    lastVisitedByHref: visited,
+    activeSweepIntervalMs: 90000,
+    skipRoundRobinWhenFlagged: true,
+  });
+  check(
+    rAct.targets.length === 1 && rAct.targets[0].href === '/app/act-1' && rAct.didRoundRobin === false,
+    'Active thread is revisited once activeSweepIntervalMs elapses'
+  );
+
+  // After round-robin cooldown expires (5m), 1 idle thread is selected with didRoundRobin=true
+  const rRR = selectSweepTargets(noFlagThreads, 0, {
+    nowMs: 420000,
+    lastRoundRobinAtMs: 110000,
+    roundRobinIntervalMs: 300000,
+    lastVisitedByHref: new Map([['/app/act-1', 400000]]),
+    activeSweepIntervalMs: 90000,
+    skipRoundRobinWhenFlagged: true,
+  });
+  check(
+    rRR.targets.length === 1 && rRR.targets[0].href === '/app/idle-1' && rRR.didRoundRobin === true,
+    'Round-robin target is selected after roundRobinIntervalMs elapses'
+  );
+}
+
+// 20. Strict clampIntOrZero edge cases & flagged does not starve due round-robin
+{
+  const badCfg = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_ROUND_ROBIN_INTERVAL_MS: '-5',
+      GEMINI_APPROVER_ACTIVE_SWEEP_INTERVAL_MS: '0x10',
+    },
+    []
+  );
+  check(badCfg.roundRobinIntervalMs === 300000, 'Negative roundRobinIntervalMs falls back to default instead of disabling');
+  check(badCfg.activeSweepIntervalMs === 90000, 'Non-decimal activeSweepIntervalMs falls back to default instead of disabling');
+
+  const prefixCfg = parseDaemonConfig({ GEMINI_APPROVER_ROUND_ROBIN_INTERVAL_MS: '12abc' }, []);
+  check(prefixCfg.roundRobinIntervalMs === 300000, 'Trailing-garbage roundRobinIntervalMs falls back to default');
+
+  const flaggedAndIdle = [
+    { href: '/app/flag-stuck', flagged: true, active: false },
+    { href: '/app/idle-2', flagged: false, active: false },
+  ];
+  const rUnstarved = selectSweepTargets(flaggedAndIdle, 0, {
+    nowMs: 500000,
+    lastRoundRobinAtMs: 100000,
+    roundRobinIntervalMs: 300000,
+    skipRoundRobinWhenFlagged: false,
+  });
+  check(
+    rUnstarved.targets.length === 2 &&
+      rUnstarved.targets[0].href === '/app/flag-stuck' &&
+      rUnstarved.targets[1].href === '/app/idle-2' &&
+      rUnstarved.didRoundRobin === true,
+    'Due round-robin still runs when skipRoundRobinWhenFlagged is false so stuck flagged thread cannot starve other threads'
+  );
+}
+
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);

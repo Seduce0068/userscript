@@ -49,6 +49,25 @@ const MAX_SWEEP_LIMIT = 100;
 const MIN_SWEEP_TIMEOUT_MS = 30000;
 const MAX_SWEEP_TIMEOUT_MS = 600000;
 const DEFAULT_SWEEP_TIMEOUT_MS = 180000;
+const DEFAULT_ROUND_ROBIN_INTERVAL_MS = 300000;
+const MIN_ROUND_ROBIN_INTERVAL_MS = 10000;
+const MAX_ROUND_ROBIN_INTERVAL_MS = 3600000;
+const DEFAULT_ACTIVE_SWEEP_INTERVAL_MS = 90000;
+const MIN_ACTIVE_SWEEP_INTERVAL_MS = 10000;
+const MAX_ACTIVE_SWEEP_INTERVAL_MS = 1800000;
+const DEFAULT_SIDEBAR_REFRESH_INTERVAL_MS = 900000;
+const MIN_SIDEBAR_REFRESH_INTERVAL_MS = 60000;
+const MAX_SIDEBAR_REFRESH_INTERVAL_MS = 7200000;
+
+const clampIntOrZero = (raw, fallback, min, max) => {
+  if (raw === undefined || raw === null) return fallback;
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) return fallback;
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n)) return fallback;
+  if (n === 0) return 0;
+  return Math.min(max, Math.max(min, n));
+};
 const DEFAULT_SETTLE_MS = 500;
 const DEFAULT_NOTIFY_TTL_MS = 30 * 60 * 1000;
 
@@ -467,6 +486,24 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
       DEFAULT_SWEEP_TIMEOUT_MS,
       MIN_SWEEP_TIMEOUT_MS,
       MAX_SWEEP_TIMEOUT_MS
+    ),
+    roundRobinIntervalMs: clampIntOrZero(
+      env.GEMINI_APPROVER_ROUND_ROBIN_INTERVAL_MS,
+      DEFAULT_ROUND_ROBIN_INTERVAL_MS,
+      MIN_ROUND_ROBIN_INTERVAL_MS,
+      MAX_ROUND_ROBIN_INTERVAL_MS
+    ),
+    activeSweepIntervalMs: clampIntOrZero(
+      env.GEMINI_APPROVER_ACTIVE_SWEEP_INTERVAL_MS,
+      DEFAULT_ACTIVE_SWEEP_INTERVAL_MS,
+      MIN_ACTIVE_SWEEP_INTERVAL_MS,
+      MAX_ACTIVE_SWEEP_INTERVAL_MS
+    ),
+    sidebarRefreshIntervalMs: clampInt(
+      env.GEMINI_APPROVER_SIDEBAR_REFRESH_INTERVAL_MS,
+      DEFAULT_SIDEBAR_REFRESH_INTERVAL_MS,
+      MIN_SIDEBAR_REFRESH_INTERVAL_MS,
+      MAX_SIDEBAR_REFRESH_INTERVAL_MS
     ),
     settleMs: clampInt(env.GEMINI_APPROVER_SETTLE_MS, DEFAULT_SETTLE_MS, 100, 5000),
     maxCodeLength: clampInt(
