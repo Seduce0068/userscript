@@ -756,27 +756,36 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
             const threads = await collectSidebarThreads(page, config.sweepLimit);
             if (sweepSignal.aborted) return null;
             const nowMs = Date.now();
-            const hasFlagged = threads.some((t) => t?.flagged);
             const { targets, nextCursor, didRoundRobin } = selectSweepTargets(threads, sweepCursor, {
               nowMs,
               lastRoundRobinAtMs,
               roundRobinIntervalMs: config.roundRobinIntervalMs,
               lastVisitedByHref,
               activeSweepIntervalMs: config.activeSweepIntervalMs,
-              skipRoundRobinWhenFlagged: true,
+              skipRoundRobinWhenFlagged: false,
             });
             sweepCursor = nextCursor;
             if (didRoundRobin) {
               lastRoundRobinAtMs = nowMs;
             }
-            if (!hasFlagged && targets.length === 0 && nowMs - lastSidebarRefreshAtMs >= config.sidebarRefreshIntervalMs) {
+            if (!sweepSignal.aborted && nowMs - lastSidebarRefreshAtMs >= config.sidebarRefreshIntervalMs) {
               if (config.debug) {
                 console.info('[gemini-approver-daemon] Periodic sidebar refresh goto baseUrl');
               }
-              await page
-                .goto(config.baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 })
-                .catch(() => {});
-              lastSidebarRefreshAtMs = nowMs;
+              const refreshed = await page
+                .goto(config.baseUrl, { waitUntil: 'domcontentloaded', timeout: 10000 })
+                .then(() => true)
+                .catch((err) => {
+                  console.error(
+                    '[gemini-approver-daemon] Periodic sidebar refresh failed:',
+                    redactSecrets(err?.message || String(err), 200)
+                  );
+                  return false;
+                });
+              if (sweepSignal.aborted) return null;
+              if (refreshed) {
+                lastSidebarRefreshAtMs = Date.now();
+              }
             }
             if (config.debug) {
               console.info(

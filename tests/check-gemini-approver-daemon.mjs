@@ -1227,4 +1227,38 @@ const check = (cond, msg) => {
   );
 }
 
+// 20. Strict clampIntOrZero edge cases & flagged does not starve due round-robin
+{
+  const badCfg = parseDaemonConfig(
+    {
+      GEMINI_APPROVER_ROUND_ROBIN_INTERVAL_MS: '-5',
+      GEMINI_APPROVER_ACTIVE_SWEEP_INTERVAL_MS: '0x10',
+    },
+    []
+  );
+  check(badCfg.roundRobinIntervalMs === 300000, 'Negative roundRobinIntervalMs falls back to default instead of disabling');
+  check(badCfg.activeSweepIntervalMs === 90000, 'Non-decimal activeSweepIntervalMs falls back to default instead of disabling');
+
+  const prefixCfg = parseDaemonConfig({ GEMINI_APPROVER_ROUND_ROBIN_INTERVAL_MS: '12abc' }, []);
+  check(prefixCfg.roundRobinIntervalMs === 300000, 'Trailing-garbage roundRobinIntervalMs falls back to default');
+
+  const flaggedAndIdle = [
+    { href: '/app/flag-stuck', flagged: true, active: false },
+    { href: '/app/idle-2', flagged: false, active: false },
+  ];
+  const rUnstarved = selectSweepTargets(flaggedAndIdle, 0, {
+    nowMs: 500000,
+    lastRoundRobinAtMs: 100000,
+    roundRobinIntervalMs: 300000,
+    skipRoundRobinWhenFlagged: false,
+  });
+  check(
+    rUnstarved.targets.length === 2 &&
+      rUnstarved.targets[0].href === '/app/flag-stuck' &&
+      rUnstarved.targets[1].href === '/app/idle-2' &&
+      rUnstarved.didRoundRobin === true,
+    'Due round-robin still runs when skipRoundRobinWhenFlagged is false so stuck flagged thread cannot starve other threads'
+  );
+}
+
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);

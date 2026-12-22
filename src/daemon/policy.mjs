@@ -60,10 +60,12 @@ const MIN_SIDEBAR_REFRESH_INTERVAL_MS = 60000;
 const MAX_SIDEBAR_REFRESH_INTERVAL_MS = 7200000;
 
 const clampIntOrZero = (raw, fallback, min, max) => {
-  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
-  const n = Number.parseInt(String(raw), 10);
-  if (!Number.isFinite(n)) return fallback;
-  if (n <= 0) return 0;
+  if (raw === undefined || raw === null) return fallback;
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) return fallback;
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n)) return fallback;
+  if (n === 0) return 0;
   return Math.min(max, Math.max(min, n));
 };
 const DEFAULT_SETTLE_MS = 500;
