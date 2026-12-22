@@ -32,6 +32,24 @@ const markClickHandled = (handledClicks, key, nowMs = Date.now(), cooldownMs = D
   handledClicks.add(key);
 };
 
+export const withSweepTimeout = async (fn, timeoutMs, label = 'sweep') => {
+  let timer = null;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(fn),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`${label} timed out after ${timeoutMs}ms`);
+          err.name = 'SweepTimeoutError';
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+};
+
 export const FLAG_NAV_WAIT_MS = 6000;
 export const DEFAULT_NAV_WAIT_MS = 2500;
 export const NAV_WAIT_POLL_MS = 500;
@@ -632,50 +650,60 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
         return 1;
       }
 
-      const currentResult = await processCurrentPage(page, config, notifier, handledClicks, {
-        signal: stopController.signal,
-        auditDedup,
-      });
-      if (currentResult.authLost) {
-        return currentResult.exitCode;
-      }
-
-      const threads = await collectSidebarThreads(page, config.sweepLimit);
-      const { targets, nextCursor } = selectSweepTargets(threads, sweepCursor);
-      sweepCursor = nextCursor;
-      if (config.debug) {
-        console.info(
-          `[gemini-approver-daemon] Sweep threads=${threads.length} flagged=${threads.filter((t) => t.flagged).length} active=${threads.filter((t) => t.active).length} targets=${JSON.stringify(targets.map((t) => ({ href: t.href, flagged: Boolean(t.flagged), active: Boolean(t.active) })))}`
-        );
-      }
-
-      for (const target of targets) {
-        if (stopController.signal.aborted) break;
-        if (page.isClosed()) return 1;
-        const targetUrl = new URL(target.href, config.baseUrl).toString();
-        if (page.url() !== targetUrl) {
-          const navigated = await page
-            .goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 })
-            .then(() => true)
-            .catch(() => false);
-          if (!navigated) {
-            continue;
-          }
-          const waitMs = target.flagged ? FLAG_NAV_WAIT_MS : DEFAULT_NAV_WAIT_MS;
-          await waitForConfirmationCard(page, {
-            timeoutMs: waitMs,
-            intervalMs: NAV_WAIT_POLL_MS,
+      const sweepOutcome = await withSweepTimeout(
+        async () => {
+          const currentResult = await processCurrentPage(page, config, notifier, handledClicks, {
             signal: stopController.signal,
+            auditDedup,
           });
-          if (stopController.signal.aborted) break;
-        }
-        const res = await processCurrentPage(page, config, notifier, handledClicks, {
-          signal: stopController.signal,
-          auditDedup,
-        });
-        if (res.authLost) {
-          return res.exitCode;
-        }
+          if (currentResult.authLost) {
+            return { exitCode: currentResult.exitCode };
+          }
+
+          const threads = await collectSidebarThreads(page, config.sweepLimit);
+          const { targets, nextCursor } = selectSweepTargets(threads, sweepCursor);
+          sweepCursor = nextCursor;
+          if (config.debug) {
+            console.info(
+              `[gemini-approver-daemon] Sweep threads=${threads.length} flagged=${threads.filter((t) => t.flagged).length} active=${threads.filter((t) => t.active).length} targets=${JSON.stringify(targets.map((t) => ({ href: t.href, flagged: Boolean(t.flagged), active: Boolean(t.active) })))}`
+            );
+          }
+
+          for (const target of targets) {
+            if (stopController.signal.aborted) break;
+            if (page.isClosed()) return { exitCode: 1 };
+            const targetUrl = new URL(target.href, config.baseUrl).toString();
+            if (page.url() !== targetUrl) {
+              const navigated = await page
+                .goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 })
+                .then(() => true)
+                .catch(() => false);
+              if (!navigated) {
+                continue;
+              }
+              const waitMs = target.flagged ? FLAG_NAV_WAIT_MS : DEFAULT_NAV_WAIT_MS;
+              await waitForConfirmationCard(page, {
+                timeoutMs: waitMs,
+                intervalMs: NAV_WAIT_POLL_MS,
+                signal: stopController.signal,
+              });
+              if (stopController.signal.aborted) break;
+            }
+            const res = await processCurrentPage(page, config, notifier, handledClicks, {
+              signal: stopController.signal,
+              auditDedup,
+            });
+            if (res.authLost) {
+              return { exitCode: res.exitCode };
+            }
+          }
+          return null;
+        },
+        config.sweepTimeoutMs,
+        'sweep'
+      );
+      if (sweepOutcome !== null) {
+        return sweepOutcome.exitCode;
       }
 
       if (config.once) {
@@ -689,7 +717,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
     process.off('SIGINT', requestStop);
     process.off('SIGTERM', requestStop);
     if (context) {
-      await context.close().catch(() => {});
+      await withSweepTimeout(() => context.close(), 5000, 'context.close').catch(() => {});
     }
   }
 };

@@ -46,6 +46,9 @@ const MAX_POLL_INTERVAL_MS = 300000;
 const DEFAULT_POLL_INTERVAL_MS = 12000;
 const DEFAULT_SWEEP_LIMIT = 5;
 const MAX_SWEEP_LIMIT = 100;
+const MIN_SWEEP_TIMEOUT_MS = 15000;
+const MAX_SWEEP_TIMEOUT_MS = 600000;
+const DEFAULT_SWEEP_TIMEOUT_MS = 120000;
 const DEFAULT_SETTLE_MS = 500;
 const DEFAULT_NOTIFY_TTL_MS = 30 * 60 * 1000;
 
@@ -459,6 +462,12 @@ export const parseDaemonConfig = (env = process.env, argv = process.argv.slice(2
       MAX_POLL_INTERVAL_MS
     ),
     sweepLimit: clampInt(env.GEMINI_APPROVER_SWEEP_LIMIT, DEFAULT_SWEEP_LIMIT, 1, MAX_SWEEP_LIMIT),
+    sweepTimeoutMs: clampInt(
+      env.GEMINI_APPROVER_SWEEP_TIMEOUT_MS,
+      DEFAULT_SWEEP_TIMEOUT_MS,
+      MIN_SWEEP_TIMEOUT_MS,
+      MAX_SWEEP_TIMEOUT_MS
+    ),
     settleMs: clampInt(env.GEMINI_APPROVER_SETTLE_MS, DEFAULT_SETTLE_MS, 100, 5000),
     maxCodeLength: clampInt(
       env.GEMINI_APPROVER_MAX_CODE_LENGTH,

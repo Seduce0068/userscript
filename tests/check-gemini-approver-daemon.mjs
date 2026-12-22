@@ -22,6 +22,7 @@ import {
   hasSidebarActiveIndicator,
   selectSweepTargets,
   waitForConfirmationCard,
+  withSweepTimeout,
 } from '../src/daemon/gemini-approver-daemon.mjs';
 import {
   createNotifier,
@@ -1058,6 +1059,32 @@ const check = (cond, msg) => {
   check(
     res.cardCount === 1 && callCount === 1 && clicks.get(key) > Date.now(),
     'Expired handledClicks TTL entry allows re-clicking recurring identical card and refreshes cooldown'
+  );
+}
+
+// 17. Sweep timeout config parsing & withSweepTimeout helper
+{
+  const defCfg = parseDaemonConfig({}, []);
+  check(defCfg.sweepTimeoutMs === 120000, 'Default sweepTimeoutMs is 120000ms');
+  const minCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '100' }, []);
+  check(minCfg.sweepTimeoutMs === 15000, 'sweepTimeoutMs is clamped to minimum 15000ms');
+  const maxCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '9999999' }, []);
+  check(maxCfg.sweepTimeoutMs === 600000, 'sweepTimeoutMs is clamped to maximum 600000ms');
+  const customCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '90000' }, []);
+  check(customCfg.sweepTimeoutMs === 90000, 'Valid sweepTimeoutMs is accepted');
+
+  const fastVal = await withSweepTimeout(async () => 'ok', 200, 'fast-test');
+  check(fastVal === 'ok', 'withSweepTimeout returns resolved value before deadline');
+
+  let timedOutErr = null;
+  try {
+    await withSweepTimeout(() => new Promise(() => {}), 30, 'hung-test');
+  } catch (err) {
+    timedOutErr = err;
+  }
+  check(
+    timedOutErr !== null && timedOutErr.name === 'SweepTimeoutError' && timedOutErr.message.includes('hung-test'),
+    'withSweepTimeout rejects with SweepTimeoutError when operation hangs'
   );
 }
 
