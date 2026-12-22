@@ -1062,12 +1062,12 @@ const check = (cond, msg) => {
   );
 }
 
-// 17. Sweep timeout config parsing & withSweepTimeout helper
+// 17. Sweep timeout config parsing & withSweepTimeout abort propagation
 {
   const defCfg = parseDaemonConfig({}, []);
-  check(defCfg.sweepTimeoutMs === 120000, 'Default sweepTimeoutMs is 120000ms');
+  check(defCfg.sweepTimeoutMs === 180000, 'Default sweepTimeoutMs is 180000ms');
   const minCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '100' }, []);
-  check(minCfg.sweepTimeoutMs === 15000, 'sweepTimeoutMs is clamped to minimum 15000ms');
+  check(minCfg.sweepTimeoutMs === 30000, 'sweepTimeoutMs is clamped to minimum 30000ms');
   const maxCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '9999999' }, []);
   check(maxCfg.sweepTimeoutMs === 600000, 'sweepTimeoutMs is clamped to maximum 600000ms');
   const customCfg = parseDaemonConfig({ GEMINI_APPROVER_SWEEP_TIMEOUT_MS: '90000' }, []);
@@ -1077,15 +1077,35 @@ const check = (cond, msg) => {
   check(fastVal === 'ok', 'withSweepTimeout returns resolved value before deadline');
 
   let timedOutErr = null;
+  let signalAborted = false;
+  let sideEffectRanAfterTimeout = false;
   try {
-    await withSweepTimeout(() => new Promise(() => {}), 30, 'hung-test');
+    await withSweepTimeout(
+      (sig) =>
+        new Promise((resolve) => {
+          sig.addEventListener('abort', () => {
+            signalAborted = true;
+          });
+          setTimeout(() => {
+            if (!sig.aborted) {
+              sideEffectRanAfterTimeout = true;
+            }
+            resolve('late');
+          }, 80);
+        }),
+      25,
+      'hung-test'
+    );
   } catch (err) {
     timedOutErr = err;
   }
+  await new Promise((resolve) => setTimeout(resolve, 100));
   check(
     timedOutErr !== null && timedOutErr.name === 'SweepTimeoutError' && timedOutErr.message.includes('hung-test'),
     'withSweepTimeout rejects with SweepTimeoutError when operation hangs'
   );
+  check(signalAborted === true, 'withSweepTimeout aborts passed AbortSignal on timeout');
+  check(sideEffectRanAfterTimeout === false, 'Guarded side effect does not run after sweep timeout');
 }
 
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);
