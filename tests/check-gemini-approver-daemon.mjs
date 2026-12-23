@@ -419,6 +419,16 @@ const check = (cond, msg) => {
     detectDestructiveShellCommand('rm -r /tmp/safe').matched === false,
     'Non-force rm is not flagged by rm-recursive-force'
   );
+  for (const cmd of ['git push origin +main:main', 'git push origin :main', 'git push --mirror origin']) {
+    check(
+      detectDestructiveShellCommand(cmd).matched === true,
+      `detectDestructiveShellCommand catches destructive push: ${cmd}`
+    );
+  }
+  check(
+    detectDestructiveShellCommand('git push origin main').matched === false,
+    'Ordinary git push is not flagged as destructive'
+  );
 }
 
 // 4. Config parser clamps intervals/sweep limits and parses anchored newline patterns
