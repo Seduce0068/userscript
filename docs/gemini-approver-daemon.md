@@ -112,7 +112,31 @@ systemctl --user status gemini-approver-daemon.service --no-pager
 journalctl --user -u gemini-approver-daemon.service -n 30 --no-pager
 ```
 
-## 5. 停止・ロールバック・アンインストール
+## 5. 上限・フォールバック通知バナー検知（`quota-monitor`）
+
+自動承認ループとは完全に分離された非ブロッキング処理として、UI 専用領域（バナー・ヘッダ・アラート・ダイアログ・モデル選択周辺）のみを走査します。チャット本文コンテナ配下およびチャット本文を内包するコンテナ・長文テキスト（2000 文字超）は除外するため、会話内容による誤検知を防ぎます。
+
+- 状態遷移（`normal` ↔ `limited`）が連続一致回数と最小保持時間（ヒステリシス）を満たした場合のみ通知を発火します。
+- 既定では**通知送信は無効（`GEMINI_APPROVER_QUOTA_NOTIFY_ENABLED=false`）**で、状態ファイル（`<stateDir>/quota-state.json`、`0600`）の記録のみ行います。
+- 検知処理や通知コマンドでエラーが起きても警告ログを出して継続し、自動承認ループを停止させません。
+
+```bash
+# ~/.config/gemini-approver-daemon/env に追記する例
+GEMINI_APPROVER_QUOTA_MONITOR_ENABLED=true
+# 通知送信を有効化する場合のみ明示指定（pc-done-notify を execFile 固定引数で呼び出し）
+GEMINI_APPROVER_QUOTA_NOTIFY_ENABLED=true
+GEMINI_APPROVER_QUOTA_NOTIFY_CMD=pc-done-notify
+GEMINI_APPROVER_QUOTA_NOTIFY_TIMEOUT_MS=10000
+GEMINI_APPROVER_QUOTA_CONSECUTIVE_LIMIT=2
+GEMINI_APPROVER_QUOTA_CONSECUTIVE_CLEAR=2
+GEMINI_APPROVER_QUOTA_MIN_HOLD_MS=300000
+# 任意: 既定パスは <stateDir>/quota-state.json
+# GEMINI_APPROVER_QUOTA_STATE_FILE=/path/to/quota-state.json
+# 任意: JSON 配列でパターン上書き（文字列または {"label":"...","pattern":"...","flags":"i"}）
+# GEMINI_APPROVER_QUOTA_PATTERNS='["利用の上限に達しました",{"label":"en-limit","pattern":"usage limit reached","flags":"i"}]'
+```
+
+## 6. 停止・ロールバック・アンインストール
 
 - **即時一時停止（再起動不要）**: `touch "$HOME/.local/state/gemini-approver-daemon/PAUSE"`（再開は `rm -f`）
 - **`notify-only` へ戻す**: `~/.config/gemini-approver-daemon/env` の `GEMINI_APPROVER_MODE=notify-only` へ変更し `systemctl --user restart gemini-approver-daemon.service`
