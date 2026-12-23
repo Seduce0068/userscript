@@ -218,7 +218,10 @@ const checkGitSubcommandForDestructive = (args) => {
     subArgs.some(
       (arg) =>
         /^--(?:force(?:-with-lease|-if-includes)?|delete)(?:=|$)/i.test(arg) ||
-        /^-[A-Za-z]*f/.test(arg)
+        /^-[A-Za-z]*f/.test(arg) ||
+        arg === '--mirror' ||
+        /^\+/.test(arg) ||
+        /^:/.test(arg)
     )
   ) {
     return { matched: true, pattern: 'git-push-force' };
