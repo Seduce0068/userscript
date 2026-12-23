@@ -128,6 +128,17 @@
   const USER_ZOOM_STABLE_MS = 500;
   const KEYBOARD_HEIGHT_DELTA = 120;
   const KEYBOARD_FALLBACK_MS = 1e3;
+  const VISUAL_SCALE_CHANGE_THRESHOLD = 0.01;
+  const detectVisualScaleChange = (visualScale, lastVisualScale2) => {
+    if (lastVisualScale2 === 0) {
+      return { changed: false, lastVisualScale: visualScale };
+    }
+    const changed = Math.abs(visualScale - lastVisualScale2) >= VISUAL_SCALE_CHANGE_THRESHOLD;
+    return {
+      changed,
+      lastVisualScale: changed ? visualScale : lastVisualScale2
+    };
+  };
   let appliedZoom = 0;
   let baseLayoutWidth = 0;
   let baselineVisualScale = 0;
@@ -201,9 +212,10 @@
     const visualScale = window.visualViewport && window.visualViewport.scale;
     const hasVisualScale = typeof visualScale === "number";
     if (hasVisualScale) {
-      if (Math.abs(visualScale - (lastVisualScale || visualScale)) >= 0.01) {
+      const scaleChange = detectVisualScaleChange(visualScale, lastVisualScale);
+      lastVisualScale = scaleChange.lastVisualScale;
+      if (scaleChange.changed) {
         scaleStableSince = Date.now();
-        lastVisualScale = visualScale;
       }
       const scaleStable = !scaleStableSince || Date.now() - scaleStableSince >= USER_ZOOM_STABLE_MS;
       const pinchLikely = Date.now() - lastMultiTouchAt < 300;

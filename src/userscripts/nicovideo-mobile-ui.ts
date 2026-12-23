@@ -234,6 +234,24 @@
   // focusout 後に visualViewport.height が基準へ戻らない場合の
   // キーボード非表示フォールバック時間(ms)。
   const KEYBOARD_FALLBACK_MS = 1000;
+  // visualViewport.scale の変化とみなす最小差分。
+  const VISUAL_SCALE_CHANGE_THRESHOLD = 0.01;
+  // 前回 scale が未初期化(0)の初回は変化なしとして現在値を記録し、
+  // しきい値未満の微小変化は無視する。
+  const detectVisualScaleChange = (
+    visualScale: number,
+    lastVisualScale: number
+  ): { changed: boolean; lastVisualScale: number } => {
+    if (lastVisualScale === 0) {
+      return { changed: false, lastVisualScale: visualScale };
+    }
+    const changed =
+      Math.abs(visualScale - lastVisualScale) >= VISUAL_SCALE_CHANGE_THRESHOLD;
+    return {
+      changed,
+      lastVisualScale: changed ? visualScale : lastVisualScale
+    };
+  };
 
   let appliedZoom = 0;
   let baseLayoutWidth = 0;
@@ -332,9 +350,10 @@
     const hasVisualScale = typeof visualScale === 'number';
     if (hasVisualScale) {
       // scale が変化したら安定タイマーをリセットする。
-      if (Math.abs(visualScale - (lastVisualScale || visualScale)) >= 0.01) {
+      const scaleChange = detectVisualScaleChange(visualScale, lastVisualScale);
+      lastVisualScale = scaleChange.lastVisualScale;
+      if (scaleChange.changed) {
         scaleStableSince = Date.now();
-        lastVisualScale = visualScale;
       }
       const scaleStable =
         !scaleStableSince || Date.now() - scaleStableSince >= USER_ZOOM_STABLE_MS;
