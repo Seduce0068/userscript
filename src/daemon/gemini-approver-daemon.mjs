@@ -6,6 +6,7 @@ import { appendAuditEntry, redactSecrets } from './audit.mjs';
 import { loadBrowserScannerInitScript } from './browser-scanner.mjs';
 import { createNotifier, NotificationDeduplicator } from './notifier.mjs';
 import { classifyApprovalCard, detectAuthLost, parseDaemonConfig } from './policy.mjs';
+import { createQuotaMonitor, parseQuotaMonitorConfig } from './quota-monitor.mjs';
 
 export const DEFAULT_CLICK_COOLDOWN_MS = 60 * 1000;
 
@@ -467,6 +468,7 @@ export const processCurrentPage = async (
     checkPaused = isPauseActive,
     scanCards = scanPageCards,
     clickCard = clickVerifiedCard,
+    quotaMonitor = null,
   } = {}
 ) => {
   const url = page.url();
@@ -531,6 +533,16 @@ export const processCurrentPage = async (
   }
   if (config.authLostMarkerFile && isAuthenticatedGeminiPage(url, bodySnippet)) {
     await clearMarkerFile(config.authLostMarkerFile);
+  }
+
+  if (quotaMonitor && typeof quotaMonitor.checkPage === 'function' && !signal?.aborted) {
+    try {
+      await quotaMonitor.checkPage(page);
+    } catch (err) {
+      console.warn(
+        `[gemini-approver-daemon] Quota monitor check failed (ignored): ${redactSecrets(err?.message || String(err), 160)}`
+      );
+    }
   }
 
   const cards = await scanCards(page);
@@ -653,6 +665,16 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
       baseEnv: env,
     });
     const auditDedup = new NotificationDeduplicator(config.notifyTtlMs);
+    let quotaMonitor = null;
+    try {
+      quotaMonitor = createQuotaMonitor(parseQuotaMonitorConfig(env, config.stateDir), {
+        baseEnv: env,
+      });
+    } catch (err) {
+      console.warn(
+        `[gemini-approver-daemon] Quota monitor init failed (disabled): ${redactSecrets(err?.message || String(err), 160)}`
+      );
+    }
 
     const { chromium } = await import('playwright');
     context = await chromium.launchPersistentContext(config.profileDir, {
@@ -747,6 +769,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
             const currentResult = await processCurrentPage(page, config, notifier, handledClicks, {
               signal: sweepSignal,
               auditDedup,
+              quotaMonitor,
             });
             if (currentResult.authLost) {
               return { exitCode: currentResult.exitCode };
@@ -819,6 +842,7 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
               const res = await processCurrentPage(page, config, notifier, handledClicks, {
                 signal: sweepSignal,
                 auditDedup,
+                quotaMonitor,
               });
               if (res.authLost) {
                 return { exitCode: res.exitCode };
