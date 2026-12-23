@@ -74,6 +74,34 @@ try {
     errors.push('構文検証に失敗しました: ' + error.message);
 }
 
+// visualViewport.scale 変化検出の純関数: 初回・変化・微小変化の挙動を検証する。
+const scaleHelper = text.match(
+    /const VISUAL_SCALE_CHANGE_THRESHOLD = [^;]+;\n  const detectVisualScaleChange =[\s\S]*?\n  \};/
+);
+if (!scaleHelper) {
+    errors.push('visualViewport.scale 変化検出の純関数がありません');
+} else {
+    const detectVisualScaleChange = vm.runInNewContext(
+        scaleHelper[0] + '\ndetectVisualScaleChange'
+    );
+    const scaleCases = [
+        ['初回(未初期化)は変化なしで現在値を記録', [1.5, 0], false, 1.5],
+        ['0.01 以上の変化は検出', [1.5, 1.2], true, 1.5],
+        ['0.01 未満の微小変化は無視', [1.505, 1.5], false, 1.5]
+    ];
+    for (const [name, args, expectedChanged, expectedLast] of scaleCases) {
+        const actual = detectVisualScaleChange(...args);
+        if (
+            actual.changed !== expectedChanged ||
+            actual.lastVisualScale !== expectedLast
+        ) {
+            errors.push(
+                'scale 変化検出が不正 (' + name + '): ' + JSON.stringify(actual)
+            );
+        }
+    }
+}
+
 const hashedClass = text.match(/common-header-[a-z0-9]{4,}/i);
 if (hashedClass) {
     errors.push('ハッシュ固定の class が残っています: ' + hashedClass[0]);
