@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, chmod, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
@@ -14,6 +14,7 @@ import { appendAuditEntry, redactSecrets, sanitizeUrl } from '../src/daemon/audi
 import { loadBrowserScannerInitScript } from '../src/daemon/browser-scanner.mjs';
 import {
   abortableSleep,
+  clearMarkerFile,
   clickVerifiedCard,
   isAuthenticatedGeminiPage,
   isPauseActive,
@@ -1269,6 +1270,105 @@ const check = (cond, msg) => {
       rUnstarved.didRoundRobin === true,
     'Due round-robin still runs when skipRoundRobinWhenFlagged is false so stuck flagged thread cannot starve other threads'
   );
+}
+
+// 21. clearMarkerFile logs and surfaces non-ENOENT unlink failures
+{
+  const dir = await mkdtemp(join(tmpdir(), 'gemini-clear-marker-'));
+  try {
+    const auditLogPath = join(dir, 'audit.jsonl');
+    const existingMarker = join(dir, 'auth-lost.marker');
+    await writeFile(existingMarker, '2026-12-26T00:00:00Z redirect\n', 'utf8');
+
+    const clearedExisting = await clearMarkerFile(existingMarker, auditLogPath);
+    check(clearedExisting === true, 'clearMarkerFile returns true when removing an existing marker');
+
+    const clearedMissing = await clearMarkerFile(existingMarker, auditLogPath);
+    check(clearedMissing === true, 'clearMarkerFile returns true on ENOENT without failing');
+
+    let auditExistsAfterOk = true;
+    try {
+      await access(auditLogPath);
+    } catch {
+      auditExistsAfterOk = false;
+    }
+    check(!auditExistsAfterOk, 'clearMarkerFile does not write audit failure entry on success or ENOENT');
+
+    const markerAsDir = join(dir, 'marker-dir');
+    await mkdir(markerAsDir);
+
+    const errLogs = [];
+    const origConsoleError = console.error;
+    console.error = (...args) => {
+      errLogs.push(args.join(' '));
+    };
+    let clearedDir;
+    let clearedInjected;
+    try {
+      clearedDir = await clearMarkerFile(markerAsDir, auditLogPath);
+      clearedInjected = await clearMarkerFile(join(dir, 'locked.marker'), auditLogPath, {
+        unlinkFn: async () => {
+          const err = new Error('EACCES: permission denied Bearer secret_token_123456');
+          err.code = 'EACCES';
+          throw err;
+        },
+      });
+    } finally {
+      console.error = origConsoleError;
+    }
+
+    check(clearedDir === false, 'clearMarkerFile returns false on non-ENOENT unlink error (EISDIR/EPERM)');
+    check(clearedInjected === false, 'clearMarkerFile returns false on injected EACCES unlink error');
+    check(
+      errLogs.length === 2 &&
+        errLogs.every((line) => line.includes('Failed to clear marker file')) &&
+        !errLogs.some((line) => line.includes('secret_token_123456')),
+      'clearMarkerFile logs redacted error message on non-ENOENT failure'
+    );
+
+    const auditRecords = (await readFile(auditLogPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    check(
+      auditRecords.length === 2 &&
+        auditRecords.every((r) => r.event === 'marker-clear-failed') &&
+        auditRecords[1].code === 'EACCES' &&
+        !auditRecords[1].error.includes('secret_token_123456'),
+      'clearMarkerFile writes redacted marker-clear-failed audit entries'
+    );
+
+    const cfg = parseDaemonConfig(
+      {
+        GEMINI_APPROVER_STATE_DIR: dir,
+        GEMINI_APPROVER_AUDIT_LOG: auditLogPath,
+        GEMINI_APPROVER_AUTH_MARKER_FILE: markerAsDir,
+      },
+      []
+    );
+    const authPage = {
+      url: () => 'https://gemini.google.com/app/t-clear',
+      title: async () => 'Task',
+      evaluate: async () => '新しいチャット',
+    };
+    const silentNotifier = createNotifier({ notifyCmd: '' });
+    const origErr2 = console.error;
+    console.error = () => {};
+    let pageRes;
+    try {
+      pageRes = await processCurrentPage(authPage, cfg, silentNotifier, new Map(), {
+        scanCards: async () => [],
+      });
+    } finally {
+      console.error = origErr2;
+    }
+    check(
+      pageRes.authLost === false && pageRes.exitCode === 0 && pageRes.markerClearFailed === true,
+      'processCurrentPage surfaces markerClearFailed=true while continuing sweep'
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 console.log(`PASS: check-gemini-approver-daemon (${assertions} assertions)`);

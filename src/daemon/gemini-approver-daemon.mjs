@@ -175,13 +175,25 @@ const safeWriteMarkerFile = async (markerFile, content, auditLogPath) => {
   }
 };
 
-const clearMarkerFile = async (markerFile) => {
+export const clearMarkerFile = async (markerFile, auditLogPath = null, { unlinkFn = unlink } = {}) => {
+  if (!markerFile) return true;
   try {
-    await unlink(markerFile);
+    await unlinkFn(markerFile);
+    return true;
   } catch (err) {
-    if (!err || err.code !== 'ENOENT') {
-      // Ignore cleanup errors when clearing auth marker.
+    if (err && err.code === 'ENOENT') {
+      return true;
     }
+    const safeError = redactSecrets(err?.message || String(err), 200);
+    console.error('[gemini-approver-daemon] Failed to clear marker file:', safeError);
+    if (auditLogPath) {
+      await safeAudit(auditLogPath, {
+        event: 'marker-clear-failed',
+        code: typeof err?.code === 'string' ? err.code : '',
+        error: safeError,
+      });
+    }
+    return false;
   }
 };
 
@@ -468,6 +480,7 @@ export const processCurrentPage = async (
     checkPaused = isPauseActive,
     scanCards = scanPageCards,
     clickCard = clickVerifiedCard,
+    clearMarker = clearMarkerFile,
     quotaMonitor = null,
   } = {}
 ) => {
@@ -531,8 +544,12 @@ export const processCurrentPage = async (
   if (signal?.aborted) {
     return { authLost: false, exitCode: 0, cardCount: 0, aborted: true };
   }
+  let markerClearFailed = false;
   if (config.authLostMarkerFile && isAuthenticatedGeminiPage(url, bodySnippet)) {
-    await clearMarkerFile(config.authLostMarkerFile);
+    const cleared = await clearMarker(config.authLostMarkerFile, config.auditLogPath);
+    if (!cleared) {
+      markerClearFailed = true;
+    }
   }
 
   if (quotaMonitor && typeof quotaMonitor.checkPage === 'function' && !signal?.aborted) {
@@ -640,7 +657,12 @@ export const processCurrentPage = async (
     }
   }
 
-  return { authLost: false, exitCode: 0, cardCount: cards.length };
+  return {
+    authLost: false,
+    exitCode: 0,
+    cardCount: cards.length,
+    ...(markerClearFailed ? { markerClearFailed: true } : {}),
+  };
 };
 
 export const runDaemon = async (env = process.env, argv = process.argv.slice(2)) => {
@@ -733,8 +755,14 @@ export const runDaemon = async (env = process.env, argv = process.argv.slice(2))
         pollAuthTimer = null;
       }
 
-      if (sawAuthenticated) {
-        await clearMarkerFile(config.authLostMarkerFile);
+      if (sawAuthenticated && config.authLostMarkerFile) {
+        const cleared = await clearMarkerFile(config.authLostMarkerFile, config.auditLogPath);
+        if (!cleared) {
+          console.error(
+            '[gemini-approver-daemon] Login succeeded, but failed to clear auth-lost marker file; manual cleanup may be required.'
+          );
+          return 1;
+        }
       }
       return 0;
     }
