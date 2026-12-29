@@ -89,6 +89,27 @@ const withTempDir = async (fn) => {
         querySelector: () => null,
       },
     ],
+    'input-area-v2': [
+      {
+        innerText: '上限に達しました・17:45にリセットされます 使用状況を表示',
+        closest: () => null,
+        querySelector: () => null,
+      },
+    ],
+    'form': [
+      {
+        innerText: '上限に達しました・17:45にリセットされます 使用状況を表示（引用）',
+        closest: () => null,
+        querySelector: () => ({ tagName: 'MODEL-RESPONSE' }),
+      },
+    ],
+    '[role="status"]': [
+      {
+        innerText: '上限に達しました・17:45にリセットされます 使用状況を表示（引用）',
+        closest: () => ({ tagName: 'MODEL-RESPONSE' }),
+        querySelector: () => null,
+      },
+    ],
   };
 
   const prevDocument = globalThis.document;
@@ -100,11 +121,33 @@ const withTempDir = async (fn) => {
       evaluate: (fn, arg) => Promise.resolve(fn(arg)),
     };
     const candidates = await collectQuotaBannerCandidates(mockPage);
-    assert.deepEqual(candidates, ['利用の上限に達しました。後ほどもう一度お試しください。']);
+    assert.deepEqual(candidates, [
+      '利用の上限に達しました。後ほどもう一度お試しください。',
+      '上限に達しました・17:45にリセットされます 使用状況を表示',
+    ]);
 
     const match = matchQuotaBannerText(candidates);
     assert.equal(match.matched, true);
     assert.equal(match.matchedLabel, 'jp-rate-limit-reached');
+
+    const inputAreaMatch = matchQuotaBannerText([candidates[1]]);
+    assert.equal(inputAreaMatch.matched, true);
+    assert.equal(inputAreaMatch.matchedLabel, 'jp-limit-reached-bare');
+
+    const usageLinkMatch = matchQuotaBannerText(['上限に達しました 使用状況を表示']);
+    assert.equal(usageLinkMatch.matched, true);
+    assert.equal(usageLinkMatch.matchedLabel, 'jp-limit-reached-usage-link');
+
+    const bareOnlyMatch = matchQuotaBannerText(['上限に達しました']);
+    assert.equal(bareOnlyMatch.matched, false);
+
+    const conversationText = '上限に達しました・17:45にリセットされます 使用状況を表示（引用）';
+    assert.equal(
+      candidates.includes(conversationText),
+      false,
+      'conversation body matches must remain excluded'
+    );
+    assert.equal(matchQuotaBannerText([conversationText]).matched, true);
   } finally {
     globalThis.document = prevDocument;
   }

@@ -22,6 +22,13 @@ export const QUOTA_UI_SELECTORS = [
   'model-picker',
   '.model-selector',
   '[aria-haspopup="menu"]',
+  'input-area-v2',
+  'input-container',
+  'rich-textarea',
+  '.input-area-container',
+  '.input-area',
+  'form',
+  '[data-testid*="composer" i]',
 ];
 
 export const QUOTA_EXCLUDED_CONTAINER_SELECTORS = [
@@ -50,6 +57,15 @@ export const DEFAULT_QUOTA_PATTERNS = [
   {
     label: 'jp-rate-limit-reached',
     regex: /(?:利用|使用|リクエスト|メッセージ|回数|クオータ|クォータ)(?:の上限|制限)に(?:達しました|到達しました)/,
+  },
+  {
+    label: 'jp-limit-reached-bare',
+    regex:
+      /上限に達しました(?:\s*[・•]|[\s。、,.（(]{1,4}[0-9０-９]{1,2}[:：][0-9０-９]{2}に|\s*[^。\n]{0,24}(?:リセット|回復|まで))/,
+  },
+  {
+    label: 'jp-limit-reached-usage-link',
+    regex: /上限に達しました.{0,120}使用状況を表示|使用状況を表示.{0,120}上限に達しました/,
   },
   {
     label: 'jp-fallback-model',
