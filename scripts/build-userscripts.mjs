@@ -17,6 +17,7 @@ const outputs = {
   'force-pwa-everywhere': 'Force PWA Everywhere.js',
   'gemini-default-task': 'gemini-default-task.user.js',
   'gemini-safe-auto-approve': 'gemini-safe-auto-approve.user.js',
+  'gemini-swipe-menu': 'gemini-swipe-menu.user.js',
   'global-font-changer': 'globalfontchangeer-2.js',
   'google-hide-ai-overview': 'google-hide-ai-overview.user.js',
   'nicovideo-mobile-ui': 'nicovideo-mobile-ui.js',

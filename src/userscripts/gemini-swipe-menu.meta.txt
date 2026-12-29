@@ -1,0 +1,13 @@
+// ==UserScript==
+// @name         Gemini: swipe to open menu
+// @namespace    https://github.com/Seduce0068
+// @version      0.1.0
+// @description  スマホブラウザ版 Gemini で左から右スワイプによりハンバーガーメニューを開閉する。
+// @author       Seduce0068 + Gemini
+// @match        https://gemini.google.com/*
+// @grant        none
+// @run-at       document-idle
+// @noframes
+// @updateURL    https://raw.githubusercontent.com/Seduce0068/userscript/master/gemini-swipe-menu.user.js
+// @downloadURL  https://raw.githubusercontent.com/Seduce0068/userscript/master/gemini-swipe-menu.user.js
+// ==/UserScript==
