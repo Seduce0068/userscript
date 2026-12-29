@@ -33,13 +33,17 @@ for (const grant of grants) {
   if (grant !== 'none') errors.push('@grant none 以外が残っています: ' + grant);
 }
 
-const match = (meta.match || []).join(' ');
-if (!match.includes('https://gemini.google.com/')) errors.push('@match が gemini.google.com ではありません');
+const matches = (meta.match || []).map((v) => v.trim());
+if (!matches.some((m) => m === 'https://gemini.google.com/*')) {
+  errors.push('@match が https://gemini.google.com/* ではありません');
+}
 
+const expectedRawUrl =
+  'https://raw.githubusercontent.com/Seduce0068/userscript/master/gemini-swipe-menu.user.js';
 for (const key of ['updateURL', 'downloadURL']) {
   const url = (meta[key] || [])[0] || '';
-  if (!url.includes('raw.githubusercontent.com/Seduce0068/userscript/master/gemini-swipe-menu.user.js')) {
-    errors.push('@' + key + ' が raw.githubusercontent.com を指していません: ' + url);
+  if (url !== expectedRawUrl) {
+    errors.push('@' + key + ' が想定 URL と一致しません: ' + url);
   }
 }
 
