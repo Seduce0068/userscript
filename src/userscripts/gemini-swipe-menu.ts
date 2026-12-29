@@ -1,6 +1,11 @@
 (function () {
   'use strict';
 
+  const GUARD_KEY = '__geminiSwipeMenuLoaded';
+  const globalWin = window as unknown as Record<string, unknown>;
+  if (globalWin[GUARD_KEY]) return;
+  globalWin[GUARD_KEY] = true;
+
   const DEBUG = false;
   const log = (...args: unknown[]) => {
     if (DEBUG) console.debug('[gemini-swipe-menu]', ...args);
@@ -35,7 +40,7 @@
   ];
 
   const MENU_LABEL_RE =
-    /^(main\s*menu|open\s*(main\s*)?menu|close\s*(main\s*)?menu|expand\s*menu|collapse\s*menu|open\s*sidebar|close\s*sidebar|show\s*sidebar|hide\s*sidebar|navigation\s*menu|メイン\s*メニュー|メニューを開く|メニューを閉じる|ナビゲーション\s*メニュー|サイドバー.*|メニュー)$/i;
+    /^(main\s*menu|open\s*(main\s*)?menu|close\s*(main\s*)?menu|expand\s*menu|collapse\s*menu|open\s*sidebar|close\s*sidebar|show\s*sidebar|hide\s*sidebar|navigation\s*menu|メイン\s*メニュー|メニューを開く|メニューを閉じる|ナビゲーション\s*メニュー|サイドバーを開く|サイドバーを閉じる)$/i;
 
   const norm = (value: string | null | undefined): string =>
     (value || '').replace(/\s+/g, ' ').trim();
@@ -85,7 +90,14 @@
       );
       if (!label || !MENU_LABEL_RE.test(label)) continue;
       const rect = btn.getBoundingClientRect();
-      if (rect.top < 140 && rect.left < viewportW * 0.5) {
+      if (
+        rect.right > 0 &&
+        rect.bottom > 0 &&
+        rect.top >= 0 &&
+        rect.top < 140 &&
+        rect.left >= 0 &&
+        rect.left < viewportW * 0.5
+      ) {
         return btn;
       }
     }
@@ -107,6 +119,7 @@
       if (expanded === 'false') return false;
     }
 
+    let sawClosed = false;
     for (const selector of SIDENAV_SELECTORS) {
       const nav = document.querySelector(selector) as HTMLElement | null;
       if (!nav) continue;
@@ -119,19 +132,22 @@
       if (typeof getComputedStyle === 'function') {
         const style = getComputedStyle(nav);
         if (style && (style.display === 'none' || style.visibility === 'hidden')) {
-          return false;
+          sawClosed = true;
+          continue;
         }
       }
 
       if (typeof nav.getBoundingClientRect === 'function') {
         const rect = nav.getBoundingClientRect();
         if (rect.width >= 160 && rect.right >= 120) return true;
-        if (rect.right <= 80 || rect.width <= 80) return false;
+        if (rect.right <= 80 || rect.width <= 80) {
+          sawClosed = true;
+        }
       }
     }
 
     if (findVisibleBackdrop()) return true;
-    return null;
+    return sawClosed ? false : null;
   };
 
   const isEditableTarget = (target: EventTarget | null): boolean => {
@@ -320,7 +336,7 @@
     triggerClick(closeTarget);
   };
 
-  const LISTEN_OPTS: AddEventListenerOptions = { passive: true };
+  const LISTEN_OPTS: AddEventListenerOptions = { passive: true, capture: true };
   window.addEventListener('touchstart', onTouchStart, LISTEN_OPTS);
   window.addEventListener('touchmove', onTouchMove, LISTEN_OPTS);
   window.addEventListener('touchend', onTouchEnd, LISTEN_OPTS);

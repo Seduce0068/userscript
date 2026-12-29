@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini: swipe to open menu
 // @namespace    https://github.com/Seduce0068
-// @version      0.1.0
-// @description  スマホブラウザ版 Gemini で左から右スワイプによりハンバーガーメニューを開閉する。
+// @version      0.1.1
+// @description  スマホブラウザ版 Gemini で左→右スワイプでハンバーガーメニューを開き、右→左スワイプで閉じる。
 // @author       Seduce0068 + Gemini
 // @match        https://gemini.google.com/*
 // @grant        none
@@ -14,6 +14,10 @@
 
 (function() {
   "use strict";
+  const GUARD_KEY = "__geminiSwipeMenuLoaded";
+  const globalWin = window;
+  if (globalWin[GUARD_KEY]) return;
+  globalWin[GUARD_KEY] = true;
   const DEBUG = false;
   const log = (...args) => {
     if (DEBUG) console.debug("[gemini-swipe-menu]", ...args);
@@ -40,7 +44,7 @@
     ".mat-drawer-backdrop.mat-drawer-shown",
     ".cdk-overlay-backdrop.cdk-overlay-backdrop-showing"
   ];
-  const MENU_LABEL_RE = /^(main\s*menu|open\s*(main\s*)?menu|close\s*(main\s*)?menu|expand\s*menu|collapse\s*menu|open\s*sidebar|close\s*sidebar|show\s*sidebar|hide\s*sidebar|navigation\s*menu|メイン\s*メニュー|メニューを開く|メニューを閉じる|ナビゲーション\s*メニュー|サイドバー.*|メニュー)$/i;
+  const MENU_LABEL_RE = /^(main\s*menu|open\s*(main\s*)?menu|close\s*(main\s*)?menu|expand\s*menu|collapse\s*menu|open\s*sidebar|close\s*sidebar|show\s*sidebar|hide\s*sidebar|navigation\s*menu|メイン\s*メニュー|メニューを開く|メニューを閉じる|ナビゲーション\s*メニュー|サイドバーを開く|サイドバーを閉じる)$/i;
   const norm = (value) => (value || "").replace(/\s+/g, " ").trim();
   const asElement = (target) => {
     if (!target || typeof target !== "object") return null;
@@ -82,7 +86,7 @@
       );
       if (!label || !MENU_LABEL_RE.test(label)) continue;
       const rect = btn.getBoundingClientRect();
-      if (rect.top < 140 && rect.left < viewportW * 0.5) {
+      if (rect.right > 0 && rect.bottom > 0 && rect.top >= 0 && rect.top < 140 && rect.left >= 0 && rect.left < viewportW * 0.5) {
         return btn;
       }
     }
@@ -101,6 +105,7 @@
       if (expanded === "true") return true;
       if (expanded === "false") return false;
     }
+    let sawClosed = false;
     for (const selector of SIDENAV_SELECTORS) {
       const nav = document.querySelector(selector);
       if (!nav) continue;
@@ -111,17 +116,20 @@
       if (typeof getComputedStyle === "function") {
         const style = getComputedStyle(nav);
         if (style && (style.display === "none" || style.visibility === "hidden")) {
-          return false;
+          sawClosed = true;
+          continue;
         }
       }
       if (typeof nav.getBoundingClientRect === "function") {
         const rect = nav.getBoundingClientRect();
         if (rect.width >= 160 && rect.right >= 120) return true;
-        if (rect.right <= 80 || rect.width <= 80) return false;
+        if (rect.right <= 80 || rect.width <= 80) {
+          sawClosed = true;
+        }
       }
     }
     if (findVisibleBackdrop()) return true;
-    return null;
+    return sawClosed ? false : null;
   };
   const isEditableTarget = (target) => {
     const el = asElement(target);
@@ -274,7 +282,7 @@
     log("close menu via swipe", { dx, dy, elapsed });
     triggerClick(closeTarget);
   };
-  const LISTEN_OPTS = { passive: true };
+  const LISTEN_OPTS = { passive: true, capture: true };
   window.addEventListener("touchstart", onTouchStart, LISTEN_OPTS);
   window.addEventListener("touchmove", onTouchMove, LISTEN_OPTS);
   window.addEventListener("touchend", onTouchEnd, LISTEN_OPTS);

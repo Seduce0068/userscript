@@ -53,7 +53,7 @@ try {
   errors.push('構文エラー: ' + error.message);
 }
 
-for (const needle of ['side-nav-menu-button', 'bard-sidenav', 'touchstart', 'touchend', 'passive: true']) {
+for (const needle of ['side-nav-menu-button', 'bard-sidenav', 'touchstart', 'touchend', 'passive: true', 'capture: true']) {
   if (!text.includes(needle)) errors.push('必須の実装がありません: ' + needle);
 }
 
@@ -161,6 +161,7 @@ class MockElement {
 function createHarness(setupDom) {
   let now = 10000;
   const listeners = new Map();
+  const listenerOpts = new Map();
   let selectionText = '';
 
   const rootEl = new MockElement('html');
@@ -173,9 +174,10 @@ function createHarness(setupDom) {
   const win = {
     innerWidth: 390,
     getSelection: () => ({ toString: () => selectionText }),
-    addEventListener: (type, fn) => {
+    addEventListener: (type, fn, opts) => {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
+      listenerOpts.set(type, opts);
     },
   };
 
@@ -204,7 +206,7 @@ function createHarness(setupDom) {
     for (const fn of listeners.get(type) || []) fn(event);
   };
 
-  const swipe = ({ startX, startY, endX, endY, durationMs = 180, target = bodyEl }) => {
+  const swipe = ({ startX, startY, endX, endY, durationMs = 180, target = bodyEl, cancel = false }) => {
     emit('touchstart', {
       target,
       touches: [{ clientX: startX, clientY: startY }],
@@ -214,6 +216,10 @@ function createHarness(setupDom) {
       target,
       touches: [{ clientX: (startX + endX) / 2, clientY: (startY + endY) / 2 }],
     });
+    if (cancel) {
+      emit('touchcancel', { target });
+      return;
+    }
     now += Math.ceil(durationMs / 2);
     emit('touchend', {
       target,
@@ -223,13 +229,31 @@ function createHarness(setupDom) {
 
   return {
     handles,
+    listeners,
+    listenerOpts,
+    sandbox,
     swipe,
+    emit,
     advanceTime: (ms) => { now += ms; },
     setSelection: (s) => { selectionText = s; },
   };
 }
 
-// 1. 閉じた状態で左→右スワイプするとハンバーガーメニューをクリックして開く
+// 1. リスナー登録オプションと二重注入ガードの検証
+{
+  const h = createHarness(() => ({}));
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+    const opts = h.listenerOpts.get(type);
+    assert.equal(opts?.passive, true, `${type} は passive: true で登録されること`);
+    assert.equal(opts?.capture, true, `${type} は capture: true で登録されること`);
+    assert.equal(h.listeners.get(type)?.length, 1);
+  }
+  // 2 回目実行してもリスナーが重複しないこと
+  vm.runInNewContext(text, h.sandbox, { filename: file });
+  assert.equal(h.listeners.get('touchstart')?.length, 1, '二重注入時にリスナーが重複しないこと');
+}
+
+// 2. 開閉トグルと誤トグル防止
 {
   const h = createHarness((body) => {
     const menuBtn = new MockElement('button', {
@@ -247,26 +271,29 @@ function createHarness(setupDom) {
 
   h.swipe({ startX: 40, startY: 300, endX: 160, endY: 305, target: h.handles.content });
   assert.equal(h.handles.menuBtn.clickCount, 1, '左→右スワイプでメニューが開くこと');
-  assert.equal(h.handles.menuBtn.getAttribute('aria-expanded'), 'true');
 
-  // 2. 既に開いている状態でさらに左→右スワイプしても閉じない
+  // クールダウン中（400ms 未満）は連続発火しない
+  h.advanceTime(100);
+  h.swipe({ startX: 240, startY: 300, endX: 110, endY: 305, target: h.handles.content });
+  assert.equal(h.handles.menuBtn.clickCount, 1, 'クールダウン中は発火しないこと');
+
+  // 既に開いている状態でさらに左→右スワイプしても閉じない
   h.advanceTime(600);
   h.swipe({ startX: 40, startY: 300, endX: 160, endY: 305, target: h.handles.content });
   assert.equal(h.handles.menuBtn.clickCount, 1, '開いている状態での左→右スワイプは誤トグルしないこと');
 
-  // 3. 開いている状態で右→左スワイプすると閉じる
+  // 開いている状態で右→左スワイプすると閉じる
   h.advanceTime(600);
   h.swipe({ startX: 240, startY: 300, endX: 110, endY: 305, target: h.handles.content });
   assert.equal(h.handles.menuBtn.clickCount, 2, '開いている状態での右→左スワイプで閉じること');
-  assert.equal(h.handles.menuBtn.getAttribute('aria-expanded'), 'false');
 
-  // 4. 閉じている状態で右→左スワイプしても開かない
+  // 閉じている状態で右→左スワイプしても開かない
   h.advanceTime(600);
   h.swipe({ startX: 240, startY: 300, endX: 110, endY: 305, target: h.handles.content });
   assert.equal(h.handles.menuBtn.clickCount, 2, '閉じている状態での右→左スワイプは無視されること');
 }
 
-// 5. 入力欄内・横スクロール中・縦スクロール・テキスト選択中は発火しない
+// 3. 各種ガード分岐（入力欄・横スクロール・縦スクロール・テキスト選択・ダイアログ・時間超過・短距離・右端開始・touchcancel）
 {
   const h = createHarness((body) => {
     const menuBtn = new MockElement('button', {
@@ -281,43 +308,95 @@ function createHarness(setupDom) {
     });
     const code = new MockElement('code');
     pre.appendChild(code);
+    const dialog = new MockElement('div', {
+      attrs: { role: 'dialog' },
+      style: { display: 'none', visibility: 'hidden', opacity: '0' },
+    });
     body.appendChild(menuBtn);
     body.appendChild(editor);
     body.appendChild(pre);
-    return { menuBtn, editor, code, pre };
+    body.appendChild(dialog);
+    return { menuBtn, editor, code, pre, dialog };
   });
 
-  // 入力欄内
   h.swipe({ startX: 40, startY: 700, endX: 180, endY: 700, target: h.handles.editor });
   assert.equal(h.handles.menuBtn.clickCount, 0, '入力欄内では発火しないこと');
 
-  // 横スクロール中のコードブロック（scrollLeft > 0）
   h.advanceTime(600);
   h.swipe({ startX: 40, startY: 300, endX: 180, endY: 300, target: h.handles.code });
   assert.equal(h.handles.menuBtn.clickCount, 0, '横スクロール途中のコードブロックでは発火しないこと');
 
-  // 縦スクロール（dy が大きい）
   h.advanceTime(600);
   h.swipe({ startX: 40, startY: 200, endX: 140, endY: 320 });
   assert.equal(h.handles.menuBtn.clickCount, 0, '縦移動が大きいスワイプでは発火しないこと');
 
-  // テキスト選択中
   h.advanceTime(600);
   h.setSelection('selected text');
   h.swipe({ startX: 40, startY: 300, endX: 180, endY: 300 });
   assert.equal(h.handles.menuBtn.clickCount, 0, 'テキスト選択中は発火しないこと');
   h.setSelection('');
 
-  // コードブロックの左端（scrollLeft === 0）なら左→右スワイプで開ける
+  // ダイアログ表示中
+  h.advanceTime(600);
+  h.handles.dialog.style = { display: 'block', visibility: 'visible', opacity: '1' };
+  h.swipe({ startX: 40, startY: 300, endX: 180, endY: 300 });
+  assert.equal(h.handles.menuBtn.clickCount, 0, 'ダイアログ表示中は発火しないこと');
+  h.handles.dialog.style = { display: 'none', visibility: 'hidden', opacity: '0' };
+
+  // 時間超過 (> 650ms)
+  h.advanceTime(600);
+  h.swipe({ startX: 40, startY: 300, endX: 180, endY: 300, durationMs: 800 });
+  assert.equal(h.handles.menuBtn.clickCount, 0, '時間超過のスワイプでは発火しないこと');
+
+  // 最小距離未満 (< 64px)
+  h.advanceTime(600);
+  h.swipe({ startX: 40, startY: 300, endX: 90, endY: 300 });
+  assert.equal(h.handles.menuBtn.clickCount, 0, '距離不足のスワイプでは発火しないこと');
+
+  // 開始位置が画面右端 15% 以内 (> 390 * 0.85 = 331.5)
+  h.advanceTime(600);
+  h.swipe({ startX: 350, startY: 300, endX: 430, endY: 300 });
+  assert.equal(h.handles.menuBtn.clickCount, 0, '右端開始では開くスワイプが発火しないこと');
+
+  // touchcancel で中断された場合は発火しない
+  h.advanceTime(600);
+  h.swipe({ startX: 40, startY: 300, endX: 180, endY: 300, cancel: true });
+  assert.equal(h.handles.menuBtn.clickCount, 0, 'touchcancel 時は発火しないこと');
+
+  // コードブロック左端なら左→右スワイプで開ける
   h.advanceTime(600);
   h.handles.pre.scrollLeft = 0;
   h.swipe({ startX: 40, startY: 300, endX: 180, endY: 300, target: h.handles.code });
   assert.equal(h.handles.menuBtn.clickCount, 1, 'コードブロック左端からは左→右スワイプで開けること');
 }
 
-// 6. aria-label フォールバックと bard-sidenav の rect 判定でも動作する
+// 4. 最初の nav が非表示でも backdrop 可視なら開状態と判定し、ボタン非表示時は backdrop クリックで閉じる
 {
   const h = createHarness((body) => {
+    const hiddenNav = new MockElement('bard-sidenav', {
+      style: { display: 'none', visibility: 'hidden', opacity: '0' },
+      rect: { left: -280, top: 0, right: 0, bottom: 800, width: 280, height: 800 },
+    });
+    const backdrop = new MockElement('div', {
+      classes: ['mat-drawer-backdrop', 'mat-drawer-shown'],
+      rect: { left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 },
+    });
+    body.appendChild(hiddenNav);
+    body.appendChild(backdrop);
+    return { hiddenNav, backdrop };
+  });
+
+  h.swipe({ startX: 250, startY: 300, endX: 120, endY: 302 });
+  assert.equal(h.handles.backdrop.clickCount, 1, '先頭 nav 非表示でも backdrop 可視なら右→左スワイプで閉じられること');
+}
+
+// 5. aria-label フォールバック（画面外ボタン除外 & メインメニュー検出）とメニュー不在時の安全終了
+{
+  const h = createHarness((body) => {
+    const offscreenBtn = new MockElement('button', {
+      attrs: { 'aria-label': 'メイン メニュー' },
+      rect: { left: -100, top: 12, right: -60, bottom: 52, width: 40, height: 40 },
+    });
     const menuBtn = new MockElement('button', {
       attrs: { 'aria-label': 'メイン メニュー' },
       rect: { left: 12, top: 12, right: 52, bottom: 52, width: 40, height: 40 },
@@ -325,13 +404,15 @@ function createHarness(setupDom) {
     const sidenav = new MockElement('bard-sidenav', {
       rect: { left: -280, top: 0, right: 0, bottom: 800, width: 280, height: 800 },
     });
+    body.appendChild(offscreenBtn);
     body.appendChild(menuBtn);
     body.appendChild(sidenav);
-    return { menuBtn, sidenav };
+    return { offscreenBtn, menuBtn };
   });
 
   h.swipe({ startX: 30, startY: 250, endX: 140, endY: 255 });
-  assert.equal(h.handles.menuBtn.clickCount, 1, 'aria-label フォールバックでも開けること');
+  assert.equal(h.handles.offscreenBtn.clickCount, 0, '画面外のボタンは誤クリックしないこと');
+  assert.equal(h.handles.menuBtn.clickCount, 1, '可視の aria-label フォールバックボタンをクリックすること');
 }
 
 console.log('gemini-swipe-menu: OK (version ' + version + ')');
