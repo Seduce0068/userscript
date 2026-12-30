@@ -1,2 +1,13 @@
 dec949dfd20119463c6506a0d331872c9c245948:public_nonprofit_accounting_standard-1.md:generic-api-key:338
 public_nonprofit_accounting_standard-1.md:generic-api-key:338
+# Test fixtures (dummy credentials) in tests/check-gemini-approver-daemon.mjs; not real secrets.
+c3e09dbe67ea46be7073d8aa600a4e65dd9d4402:tests/check-gemini-approver-daemon.mjs:github-pat:459
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-credential-uri:360
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-credential-uri:361
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-credential-uri:362
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-credential-uri:363
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-credential-uri:365
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-credential-uri:366
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-credential-uri:389
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-credential-uri:390
+589b57666a7a25d155391425385c9ee962eac5e3:tests/check-gemini-approver-daemon.mjs:generic-password:357
